@@ -1,0 +1,333 @@
+<?php
+
+/**
+ * REST Api: Site Verification & Auth Controller (Mobile App)
+ *
+ * @since 1.0.0
+ * @package DoubleScale\Pro
+ */
+
+namespace DoubleScale\Core\Rest\Controllers;
+
+defined( 'ABSPATH' ) || exit;
+
+use WP_Error;
+use WP_REST_Request;
+use WP_REST_Response;
+use WP_REST_Server;
+use WP_Application_Passwords;
+use DoubleScale\Core\Abstracts\RestController;
+
+class RestSiteVerificationController extends RestController {
+	protected $rest_base = 'site';
+
+	const TEMP_TOKEN_TTL          = 900; // 15 minutes
+	const LOGIN_ATTEMPT_WINDOW    = 300; // 5 minutes
+	const LOGIN_ATTEMPT_THRESHOLD = 5;
+
+	public function register_routes() {
+		// Verify site.
+		//
+		// Public by design (`permission_callback` => `__return_true`). The
+		// response only contains the plugin name, version, SSL state, and
+		// whether WP Application Passwords are available — all information
+		// already discoverable from any WP install (`/wp-json/`, the login
+		// page, etc.). No user data, no auth state, no enumeration vector;
+		// the response shape is identical for every caller.
+		//
+		// The DoubleScale mobile app calls this BEFORE login to confirm the
+		// host is a real DoubleScale install and that Application Passwords
+		// are available.
+		register_rest_route(
+			$this->namespace,
+			'/' . $this->rest_base . '/verify',
+			array(
+				array(
+					'methods'             => WP_REST_Server::READABLE,
+					'callback'            => array( $this, 'verify_site' ),
+					'permission_callback' => '__return_true',
+				),
+			)
+		);
+
+		// Login (username/password).
+		//
+		// Public by design (`permission_callback` => `__return_true`): this IS
+		// the auth handshake — the caller cannot be authenticated yet because
+		// they are obtaining credentials. Safeguards in login():
+		//   * SSL is enforced (HTTP returns 403/`ssl_required`).
+		//   * Credentials are validated via wp_authenticate(), so the WP
+		//     core hooks for rate-limiting / two-factor / login-lockout
+		//     plugins still apply.
+		//   * A per-IP transient throttle returns 429 after
+		//     LOGIN_ATTEMPT_THRESHOLD failures inside LOGIN_ATTEMPT_WINDOW —
+		//     this covers the REST surface for lockout plugins that only
+		//     hook wp-login.php.
+		//   * On success only a short-lived (15 min) single-use temp token
+		//     is issued; the user must follow up with create-app-password
+		//     to obtain a long-lived credential. The token is HMAC-hashed
+		//     before being stored in user meta, so DB read access alone
+		//     cannot replay it.
+		register_rest_route(
+			$this->namespace,
+			'/' . $this->rest_base . '/login',
+			array(
+				array(
+					'methods'             => WP_REST_Server::CREATABLE,
+					'callback'            => array( $this, 'login' ),
+					'permission_callback' => '__return_true',
+					'args'                => array(
+						'username' => array(
+							'required' => true,
+							'type'     => 'string',
+						),
+						'password' => array(
+							'required' => true,
+							'type'     => 'string',
+						),
+					),
+				),
+			)
+		);
+
+		// Create Application Password (with temp token).
+		//
+		// NOT public — `check_temp_token` is a real permission callback that
+		// validates the one-time token issued by /login above, ties the
+		// request to that user via `wp_set_current_user`, and enforces the
+		// 15-minute expiry. The endpoint is reachable only as the second
+		// step of the mobile-app login flow. SSL is also enforced inside
+		// `create_application_password` so a long-lived credential never
+		// leaves the server over plaintext.
+		register_rest_route(
+			$this->namespace,
+			'/' . $this->rest_base . '/create-app-password',
+			array(
+				array(
+					'methods'             => WP_REST_Server::CREATABLE,
+					'callback'            => array( $this, 'create_application_password' ),
+					'permission_callback' => array( $this, 'check_temp_token' ),
+					'args'                => array(
+						'name' => array(
+							'type'              => 'string',
+							'sanitize_callback' => 'sanitize_text_field',
+						),
+					),
+				),
+			)
+		);
+	}
+
+	/**
+	 * Verify site
+	 */
+	public function verify_site() {
+		return new WP_REST_Response(
+			array(
+				'success' => true,
+				'plugin'  => 'Double Scale',
+				'version' => DOUBLESCALE_VERSION,
+				'is_ssl'  => is_ssl(),
+				'auth'    => array(
+					'application_passwords' => $this->is_application_password_available(),
+				),
+			),
+			200
+		);
+	}
+
+	/**
+	 * Login endpoint (temporary token)
+	 */
+	public function login( WP_REST_Request $request ) {
+		if ( ! is_ssl() ) {
+			return new WP_Error(
+				'ssl_required',
+				__( 'SSL is required for login.', 'doublescale' ),
+				array( 'status' => 403 )
+			);
+		}
+
+		$attempt_key = $this->login_attempt_key( $request );
+		$attempts    = (int) get_transient( $attempt_key );
+		if ( $attempts >= self::LOGIN_ATTEMPT_THRESHOLD ) {
+			return new WP_Error(
+				'too_many_attempts',
+				__( 'Too many failed login attempts. Please try again later.', 'doublescale'),
+				array( 'status' => 429 )
+			);
+		}
+
+		$user = wp_authenticate(
+			$request->get_param( 'username' ),
+			$request->get_param( 'password' )
+		);
+
+		if ( is_wp_error( $user ) ) {
+			set_transient( $attempt_key, $attempts + 1, self::LOGIN_ATTEMPT_WINDOW );
+			return new WP_Error(
+				'login_failed',
+				__( 'Invalid username or password.', 'doublescale' ),
+				array( 'status' => 401 )
+			);
+		}
+
+		delete_transient( $attempt_key );
+
+		$token   = wp_generate_password( 64, false );
+		$expires = time() + self::TEMP_TOKEN_TTL;
+
+		// Store the HMAC of the token, never the token itself. The plaintext
+		// is returned to the client only in this response; a DB-read attacker
+		// cannot replay the token because they only see the hash.
+		update_user_meta( $user->ID, 'doublescale_temp_token', $this->hash_token( $token ) );
+		update_user_meta( $user->ID, 'doublescale_temp_token_expiry', $expires );
+
+		return new WP_REST_Response(
+			array(
+				'success' => true,
+				'user_id' => $user->ID,
+				'token'   => $token,
+				'expires' => $expires,
+				'message' => __( 'Login successful. Temporary token issued.', 'doublescale' ),
+			),
+			200
+		);
+	}
+
+	/**
+	 * Create Application Password
+	 */
+	public function create_application_password( WP_REST_Request $request ) {
+
+		if ( ! is_ssl() ) {
+			return new WP_Error(
+				'ssl_required',
+				__( 'SSL is required to create an application password.', 'doublescale'),
+				array( 'status' => 403 )
+			);
+		}
+
+		if ( ! $this->is_application_password_available() ) {
+			return new WP_Error(
+				'application_password_not_available',
+				__( 'Application password is not available. Please contact support.', 'doublescale' ),
+				array( 'status' => 403 )
+			);
+		}
+
+		$user = wp_get_current_user();
+		$name = $request->get_param( 'name' ) ?: 'Double Scale Mobile App';
+
+		list($password, $item) =
+			WP_Application_Passwords::create_new_application_password(
+				$user->ID,
+				array( 'name' => $name )
+			);
+
+		// One-time token cleanup
+		delete_user_meta( $user->ID, 'doublescale_temp_token' );
+		delete_user_meta( $user->ID, 'doublescale_temp_token_expiry' );
+
+		return new WP_REST_Response(
+			array(
+				'success'              => true,
+				'username'             => $user->user_login,
+				'application_password' => $password,
+				'uuid'                 => $item['uuid'],
+			),
+			201
+		);
+	}
+
+	/**
+	 * Validate temporary token
+	 */
+	public function check_temp_token( WP_REST_Request $request ) {
+		$token = $request->get_header( 'x-doublescale-token' );
+		if ( ! $token ) {
+			$token = $request->get_header( 'x-ds-token' );
+		}
+
+		if ( ! $token ) {
+			return new WP_Error(
+				'missing_token',
+				__( 'Temporary token is required.', 'doublescale' ),
+				array( 'status' => 401 )
+			);
+		}
+
+		$incoming_hash = $this->hash_token( $token );
+
+		$users = get_users(
+			array(
+				'meta_key'   => 'doublescale_temp_token',
+				'meta_value' => $incoming_hash,
+				'number'     => 1,
+			)
+		);
+
+		if ( empty( $users ) ) {
+			return new WP_Error(
+				'invalid_token',
+				__( 'Invalid token.', 'doublescale' ),
+				array( 'status' => 401 )
+			);
+		}
+
+		$user          = $users[0];
+		$stored_hash   = (string) get_user_meta( $user->ID, 'doublescale_temp_token', true );
+
+		// Defence in depth: even though `get_users` did an exact-match lookup,
+		// re-compare with a constant-time check so future refactors of the
+		// lookup path cannot introduce a timing leak.
+		if ( ! hash_equals( $stored_hash, $incoming_hash ) ) {
+			return new WP_Error(
+				'invalid_token',
+				__( 'Invalid token.', 'doublescale'),
+				array( 'status' => 401 )
+			);
+		}
+
+		$expiry = (int) get_user_meta( $user->ID, 'doublescale_temp_token_expiry', true );
+
+		if ( time() > $expiry ) {
+			return new WP_Error(
+				'token_expired',
+				__( 'Token expired.', 'doublescale' ),
+				array( 'status' => 401 )
+			);
+		}
+
+		// REST-only context bind so `wp_get_current_user()` downstream resolves
+		// to the token holder. No cookie is set, no persistent session created.
+		wp_set_current_user( $user->ID );
+		return true;
+	}
+
+	private function is_application_password_available() {
+		return function_exists( 'wp_is_application_passwords_available' )
+			&& wp_is_application_passwords_available();
+	}
+
+	/**
+	 * Hash a temp token for at-rest storage / comparison.
+	 *
+	 * Uses `wp_salt('auth')` so the hash is tied to the site secret — copying
+	 * the user_meta row to another install does not produce a usable token.
+	 */
+	private function hash_token( string $token ): string {
+		return hash_hmac( 'sha256', $token, wp_salt( 'auth' ) );
+	}
+
+	/**
+	 * Per-IP transient key for the /site/login attempt counter.
+	 */
+	private function login_attempt_key( WP_REST_Request $request ): string {
+		$ip = '';
+		if ( ! empty( $_SERVER['REMOTE_ADDR'] ) ) {
+			$ip = sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) );
+		}
+		return 'doublescale_login_attempts_' . md5( $ip );
+	}
+}

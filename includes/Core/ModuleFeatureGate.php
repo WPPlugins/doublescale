@@ -1,0 +1,346 @@
+<?php
+/**
+ * Module / feature gate helpers (DoubleScale free — canonical definitions).
+ * Pro extends via {@see 'doublescale_module_slug_to_class_map'} and related filters.
+ *
+ * @package DoubleScale
+ */
+
+defined( 'ABSPATH' ) || exit;
+
+/**
+ * Modules registered on the free application kernel (includes Pro modules discovered onto it).
+ *
+ * @return array<string, \DoubleScale\Core\ModuleInterface>
+ */
+function doublescale_kernel_registry_modules(): array {
+	if ( ! class_exists( \DoubleScale\Core\PluginKernel::class, false ) ) {
+		return array();
+	}
+	try {
+		return \DoubleScale\Core\PluginKernel::instance()->get_module_registry()->all();
+	} catch ( \Throwable $e ) {
+		return array();
+	}
+}
+
+/**
+ * Discovered Module class map (free modules). Pro merges via filter.
+ *
+ * @return array<string, class-string<\DoubleScale\Core\ModuleInterface>>
+ */
+function doublescale_module_slug_to_class_map(): array {
+	$cached = \DoubleScale\Core\ModuleRequestCache::get_slug_class_map();
+	if ( is_array( $cached ) ) {
+		return $cached;
+	}
+
+	$base = array();
+	foreach ( doublescale_kernel_registry_modules() as $slug => $module ) {
+		$base[ $slug ] = get_class( $module );
+	}
+
+	if ( array() === $base && defined( 'DOUBLESCALE_PLUGIN_DIR' ) ) {
+		$root = DOUBLESCALE_PLUGIN_DIR . 'includes/Modules/';
+		foreach ( (array) glob( $root . '*', GLOB_ONLYDIR ) as $dir ) {
+			$basename = basename( $dir );
+			$class    = 'DoubleScale\\Modules\\' . $basename . '\\Module';
+			if ( ! class_exists( $class ) ) {
+				continue;
+			}
+			$module = new $class();
+			if ( ! $module instanceof \DoubleScale\Core\ModuleInterface ) {
+				continue;
+			}
+			$base[ $module->slug() ] = $class;
+		}
+	}
+
+	$filtered = apply_filters( 'doublescale_module_slug_to_class_map', $base );
+	\DoubleScale\Core\ModuleRequestCache::set_slug_class_map( $filtered );
+
+	return $filtered;
+}
+
+/**
+ * Module slugs that ship in DoubleScale Pro and can be toggled while Pro is inactive.
+ * Values persist in {@see 'doublescale_enabled_modules'} so enabling Pipelines (etc.)
+ * before Pro loads still applies once Pro registers the real module class.
+ *
+ * @return string[]
+ */
+function doublescale_phantom_module_toggle_slugs(): array {
+	$slugs = array(
+		'analytics',
+		'deals',
+		'forms',
+		'inbox',
+		'integrations',
+		'leadscoring',
+		'notifications',
+		'tasks',
+	);
+
+	return array_values( array_unique( apply_filters( 'doublescale_phantom_module_toggle_slugs', $slugs ) ) );
+}
+
+/**
+ * @param string $slug Module slug.
+ */
+function doublescale_is_phantom_module_toggle_slug( string $slug ): bool {
+	return in_array( $slug, doublescale_phantom_module_toggle_slugs(), true );
+}
+
+/**
+ * Label + description for REST / admin config when the Pro module class is not loaded.
+ *
+ * @param string $slug Module slug.
+ * @return array{label: string, description: string}|null
+ */
+function doublescale_phantom_module_admin_meta( string $slug ): ?array {
+	switch ( $slug ) {
+		case 'analytics':
+			return array(
+				'label'       => __( 'Analytics', 'doublescale' ),
+				'description' => __( 'Advanced reporting, dashboards, and revenue analytics.', 'doublescale' ),
+			);
+		case 'deals':
+			return array(
+				'label'       => __( 'Pipelines & Deals', 'doublescale' ),
+				'description' => __( 'Manage sales pipelines, deal stages, and track deal progress.', 'doublescale' ),
+			);
+		case 'forms':
+			return array(
+				'label'       => __( 'Forms', 'doublescale' ),
+				'description' => __( 'Build and embed contact-capture forms that sync with your CRM.', 'doublescale' ),
+			);
+		case 'inbox':
+			return array(
+				'label'       => __( 'Inbox', 'doublescale' ),
+				'description' => __( 'Unified messaging inbox for email, SMS, and WhatsApp conversations.', 'doublescale' ),
+			);
+		case 'integrations':
+			return array(
+				'label'       => __( 'Integrations', 'doublescale' ),
+				'description' => __( 'Third-party integrations for Twilio, Slack, Meta WhatsApp, and more.', 'doublescale' ),
+			);
+		case 'leadscoring':
+			return array(
+				'label'       => __( 'Lead scoring', 'doublescale' ),
+				'description' => __( 'Score contacts from behavior and profile data for prioritization.', 'doublescale' ),
+			);
+		case 'notifications':
+			return array(
+				'label'       => __( 'Notifications', 'doublescale' ),
+				'description' => __( 'In-app and push notifications for campaigns, deals, tasks, and more.', 'doublescale' ),
+			);
+		case 'tasks':
+			return array(
+				'label'       => __( 'Tasks', 'doublescale' ),
+				'description' => __( 'Create tasks, due dates, and reminders linked to contacts and deals.', 'doublescale' ),
+			);
+		default:
+			return null;
+	}
+}
+
+/**
+ * Whether a phantom slug is enabled (same option semantics as {@see AbstractModule::is_enabled()}).
+ *
+ * @param string               $slug   Module slug.
+ * @param array<string, mixed> $stored Normalized `doublescale_enabled_modules` array.
+ */
+function doublescale_phantom_module_is_enabled( string $slug, array $stored ): bool {
+	$default = array_key_exists( $slug, $stored ) && (bool) $stored[ $slug ];
+
+	return (bool) apply_filters( 'doublescale_module_enabled_' . $slug, $default );
+}
+
+/**
+ * Merged module rows for REST and `window.doublescaleConfig.modules`.
+ *
+ * @param array<string, \DoubleScale\Core\ModuleInterface> $all Registered modules.
+ * @return array<int, array<string, mixed>>
+ */
+function doublescale_build_modules_list_payload( array $all ): array {
+	$stored = get_option( 'doublescale_enabled_modules', array() );
+	$stored = is_array( $stored ) ? $stored : array();
+	$result = array();
+
+	foreach ( $all as $slug => $module ) {
+		$deps = array_filter(
+			$module->dependencies(),
+			static function ( $d ) {
+				return 'core' !== $d;
+			}
+		);
+
+		$enabled = $module->is_enabled();
+
+		$result[] = array(
+			'slug'          => $slug,
+			'label'         => $module->label(),
+			'description'   => $module->description(),
+			'enabled'       => $enabled,
+			'active'        => $enabled,
+			'is_toggleable' => $module->is_toggleable(),
+			'is_explicit'   => array_key_exists( $slug, $stored ),
+			'dependencies'  => array_values( $deps ),
+		);
+	}
+
+	foreach ( doublescale_phantom_module_toggle_slugs() as $slug ) {
+		if ( isset( $all[ $slug ] ) ) {
+			continue;
+		}
+		$meta = doublescale_phantom_module_admin_meta( $slug );
+		if ( null === $meta ) {
+			continue;
+		}
+		$enabled  = doublescale_phantom_module_is_enabled( $slug, $stored );
+		$result[] = array(
+			'slug'          => $slug,
+			'label'         => $meta['label'],
+			'description'   => $meta['description'],
+			'enabled'       => $enabled,
+			'active'        => $enabled,
+			'is_toggleable' => true,
+			'is_explicit'   => array_key_exists( $slug, $stored ),
+			'dependencies'  => array(),
+		);
+	}
+
+	return $result;
+}
+
+/**
+ * Whether a discovered module is active (same storage as {@see ModuleInterface::is_enabled()}).
+ * Unknown slugs return true so third-party groups are not stripped by mistake.
+ *
+ * @param string $slug Module slug.
+ */
+function doublescale_is_module_active( string $slug ): bool {
+	$cached = \DoubleScale\Core\ModuleRequestCache::get_enabled( $slug );
+	if ( null !== $cached ) {
+		return $cached;
+	}
+
+	$live = doublescale_kernel_registry_modules()[ $slug ] ?? null;
+	if ( $live instanceof \DoubleScale\Core\ModuleInterface ) {
+		$v = $live->is_enabled();
+		\DoubleScale\Core\ModuleRequestCache::set_enabled( $slug, $v );
+
+		return $v;
+	}
+
+	$classes = doublescale_module_slug_to_class_map();
+	if ( ! isset( $classes[ $slug ] ) ) {
+		if ( doublescale_is_phantom_module_toggle_slug( $slug ) ) {
+			$stored = get_option( 'doublescale_enabled_modules', array() );
+			$stored = is_array( $stored ) ? $stored : array();
+			$v      = doublescale_phantom_module_is_enabled( $slug, $stored );
+			\DoubleScale\Core\ModuleRequestCache::set_enabled( $slug, $v );
+
+			return $v;
+		}
+		\DoubleScale\Core\ModuleRequestCache::set_enabled( $slug, true );
+
+		return true;
+	}
+
+	$module = new $classes[ $slug ]();
+	$v      = $module->is_enabled();
+	\DoubleScale\Core\ModuleRequestCache::set_enabled( $slug, $v );
+
+	return $v;
+}
+
+if ( ! function_exists( 'doublescale_flush_module_enabled_cache' ) ) {
+	/**
+	 * Clears request-level module caches (slug map + enabled flags).
+	 */
+	function doublescale_flush_module_enabled_cache(): void {
+		\DoubleScale\Core\ModuleRequestCache::flush();
+	}
+}
+
+/**
+ * @return array<string, array<string, string>>
+ */
+function doublescale_feature_group_module_slug_map(): array {
+	$map = array(
+		'contact_filters'  => array(),
+		'automation_rules' => array(),
+		'merge_tags'       => array(),
+	);
+
+	return apply_filters( 'doublescale_feature_group_module_slug_map', $map );
+}
+
+/**
+ * @param string $group_key Group key.
+ * @param string $context   contact_filters | automation_rules | merge_tags.
+ */
+function doublescale_feature_group_owned_module( string $group_key, string $context ): ?string {
+	$maps = doublescale_feature_group_module_slug_map();
+	$slug = $maps[ $context ][ $group_key ] ?? null;
+
+	return apply_filters( 'doublescale_feature_group_owned_module', $slug, $group_key, $context );
+}
+
+/**
+ * @param array<string, array<string, mixed>> $groups
+ * @return array<string, array<string, mixed>>
+ */
+function doublescale_filter_contact_filters_groups_for_modules( array $groups ): array {
+	foreach ( array_keys( $groups ) as $key ) {
+		$owner = doublescale_feature_group_owned_module( $key, 'contact_filters' );
+		if ( null !== $owner && ! doublescale_is_module_active( $owner ) ) {
+			unset( $groups[ $key ] );
+			continue;
+		}
+		$filters = $groups[ $key ]['filters'] ?? array();
+		if ( ! is_array( $filters ) || array() === $filters ) {
+			unset( $groups[ $key ] );
+		}
+	}
+
+	return apply_filters( 'doublescale_contact_filters_groups_for_modules', $groups );
+}
+
+/**
+ * @param array<string, array<string, mixed>> $groups
+ * @return array<string, array<string, mixed>>
+ */
+function doublescale_filter_automation_rules_groups_for_modules( array $groups ): array {
+	foreach ( array_keys( $groups ) as $key ) {
+		$owner = doublescale_feature_group_owned_module( $key, 'automation_rules' );
+		if ( null !== $owner && ! doublescale_is_module_active( $owner ) ) {
+			unset( $groups[ $key ] );
+			continue;
+		}
+		$rules = $groups[ $key ]['rules'] ?? array();
+		if ( ! is_array( $rules ) || array() === $rules ) {
+			unset( $groups[ $key ] );
+		}
+	}
+
+	return apply_filters( 'doublescale_automation_rules_groups_for_modules', $groups );
+}
+
+/**
+ * @param array<string, array<string, mixed>> $groups
+ * @return array<string, array<string, mixed>>
+ */
+function doublescale_filter_merge_tag_groups_for_modules( array $groups ): array {
+	foreach ( array_keys( $groups ) as $key ) {
+		$owner = doublescale_feature_group_owned_module( $key, 'merge_tags' );
+		if ( null !== $owner && ! doublescale_is_module_active( $owner ) ) {
+			unset( $groups[ $key ] );
+		}
+	}
+
+	$groups = apply_filters( 'doublescale_merge_tag_groups_module_filtered', $groups );
+
+	return $groups;
+}
