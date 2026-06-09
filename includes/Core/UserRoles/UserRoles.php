@@ -25,12 +25,14 @@ defined( 'ABSPATH' ) || exit;
 final class UserRoles {
 
 
-	public const PREFIX        = 'doublescale_';
-	public const CRM_MANAGER   = self::PREFIX . 'crm_manager';
-	public const SALES_MANAGER = self::PREFIX . 'sales_manager';
-	public const SALES_REP     = self::PREFIX . 'sales_rep';
-	public const ADMINISTRATOR = 'administrator';
-	public const NONE          = self::PREFIX . 'none';
+	public const PREFIX          = 'doublescale_';
+	public const CRM_MANAGER     = self::PREFIX . 'crm_manager';
+	public const SALES_MANAGER   = self::PREFIX . 'sales_manager';
+	public const SALES_REP       = self::PREFIX . 'sales_rep';
+	public const SUPPORT_MANAGER = self::PREFIX . 'support_manager';
+	public const SUPPORT_AGENT   = self::PREFIX . 'support_agent';
+	public const ADMINISTRATOR   = 'administrator';
+	public const NONE            = self::PREFIX . 'none';
 
 
 	/**
@@ -76,43 +78,275 @@ final class UserRoles {
 	 * @since 1.0.0
 	 */
 	public static function add_roles_and_capabilities() {
-		// CRM roles/caps are provisioned only when DoubleScale Pro is loaded.
-		// Prevents accidental registration if this method is called without Pro.
-		if ( ! defined( 'DOUBLESCALE_PRO_PLUGIN_FILE' ) ) {
-			return;
-		}
-
 		$roles = self::get_roles();
 
 		foreach ( $roles as $role => $label ) {
-			if ( $role === self::CRM_MANAGER ) {
-				$capabilities = self::get_crm_manager_capabilities();
-			} elseif ( $role === self::SALES_MANAGER ) {
-				$capabilities = self::get_sales_manager_capabilities();
-			} elseif ( $role === self::SALES_REP ) {
-				$capabilities = self::get_sales_rep_capabilities();
+			if ( ! self::is_role_module_enabled( $role ) ) {
+				continue;
 			}
 
-			$capabilities = array_fill_keys( $capabilities, true );
-
-			if ( ! get_role( $role ) ) {
-				add_role( $role, $label, $capabilities );
-			} else {
-				$role_obj = get_role( $role );
-				foreach ( $capabilities as $cap => $grant ) {
-					$role_obj->add_cap( $cap, $grant );
-				}
-			}
+			self::provision_role( $role );
 		}
 
-		// Add CRM capabilities to administrators
+		// Administrators always get every CRM + Support cap so they can see
+		// the entire admin regardless of which roles are provisioned.
 		$admin_role = get_role( 'administrator' );
 		if ( $admin_role ) {
-			$admin_capabilities = self::get_crm_manager_capabilities(); // Administrators get full CRM access
-			foreach ( $admin_capabilities as $capability ) {
+			$admin_capabilities = array_merge(
+				self::get_crm_manager_capabilities(),
+				self::get_support_manager_capabilities()
+			);
+			foreach ( array_unique( $admin_capabilities ) as $capability ) {
 				$admin_role->add_cap( $capability, true );
 			}
 		}
+	}
+
+	/**
+	 * Add one DoubleScale role with its caps if missing, else sync caps.
+	 *
+	 * @param string $role Role slug from {@see get_roles()}.
+	 * @return void
+	 */
+	public static function provision_role( string $role ): void {
+		$roles = self::get_roles();
+		if ( ! isset( $roles[ $role ] ) ) {
+			return;
+		}
+
+		$capabilities = self::get_role_capability_list( $role );
+		if ( null === $capabilities ) {
+			return;
+		}
+
+		$capabilities = array_fill_keys( $capabilities, true );
+		$label        = $roles[ $role ];
+
+		if ( ! get_role( $role ) ) {
+			add_role( $role, $label, $capabilities );
+			return;
+		}
+
+		$role_obj = get_role( $role );
+
+		foreach ( $capabilities as $cap => $grant ) {
+			$role_obj->add_cap( $cap, $grant );
+		}
+
+		foreach ( self::all_capabilities() as $known_cap ) {
+			if ( 0 !== strpos( $known_cap, self::PREFIX ) ) {
+				continue;
+			}
+			if ( ! isset( $capabilities[ $known_cap ] ) && $role_obj->has_cap( $known_cap ) ) {
+				$role_obj->remove_cap( $known_cap );
+			}
+		}
+	}
+
+	/**
+	 * Remove a DoubleScale role definition from `wp_user_roles` only. User
+	 * assignments in `wp_usermeta` are preserved so re-enabling the module
+	 * restores caps without re-assigning the team.
+	 *
+	 * @param string $role Role slug.
+	 * @return void
+	 */
+	public static function deprovision_role( string $role ): void {
+		if ( get_role( $role ) ) {
+			remove_role( $role );
+		}
+	}
+
+	/**
+	 * @return void
+	 */
+	public static function provision_support_roles(): void {
+		self::provision_role( self::SUPPORT_MANAGER );
+		self::provision_role( self::SUPPORT_AGENT );
+	}
+
+	/**
+	 * @return void
+	 */
+	public static function deprovision_support_roles(): void {
+		self::deprovision_role( self::SUPPORT_MANAGER );
+		self::deprovision_role( self::SUPPORT_AGENT );
+	}
+
+	/**
+	 * Provision Sales Rep + Sales Manager only. CRM Manager is org admin and
+	 * is not tied to the deals module toggle.
+	 *
+	 * @return void
+	 */
+	public static function provision_crm_roles(): void {
+		self::provision_role( self::SALES_REP );
+		self::provision_role( self::SALES_MANAGER );
+	}
+
+	/**
+	 * @return void
+	 */
+	public static function deprovision_crm_roles(): void {
+		self::deprovision_role( self::SALES_REP );
+		self::deprovision_role( self::SALES_MANAGER );
+	}
+
+	/**
+	 * DoubleScale roles owned by a toggleable module (for disable warnings).
+	 *
+	 * @param string $module_slug Module slug (`support`, `deals`, …).
+	 * @return array<int, string>
+	 */
+	public static function get_role_slugs_for_module( string $module_slug ): array {
+		if ( 'support' === $module_slug ) {
+			return array( self::SUPPORT_MANAGER, self::SUPPORT_AGENT );
+		}
+
+		if ( 'deals' === $module_slug ) {
+			return array( self::SALES_REP, self::SALES_MANAGER );
+		}
+
+		return array();
+	}
+
+	/**
+	 * Team members who currently hold a role tied to the given module.
+	 *
+	 * @param string $module_slug Module slug.
+	 * @return array<int, array{id: int, name: string, email: string, roles: array<int, string>}>
+	 */
+	public static function get_users_with_module_roles( string $module_slug ): array {
+		$roles = self::get_role_slugs_for_module( $module_slug );
+		if ( empty( $roles ) ) {
+			return array();
+		}
+
+		$users   = get_users(
+			array(
+				'role__in' => $roles,
+				'orderby'  => 'display_name',
+				'order'    => 'ASC',
+			)
+		);
+		$payload = array();
+
+		foreach ( $users as $user ) {
+			$matched_roles = array_values( array_intersect( (array) $user->roles, $roles ) );
+			if ( empty( $matched_roles ) ) {
+				continue;
+			}
+
+			$payload[] = array(
+				'id'    => (int) $user->ID,
+				'name'  => (string) $user->display_name,
+				'email' => (string) $user->user_email,
+				'roles' => $matched_roles,
+			);
+		}
+
+		return $payload;
+	}
+
+	/**
+	 * Role slugs that require DoubleScale Pro (CRM + pipeline/deals roles).
+	 *
+	 * @return array<int, string>
+	 */
+	public static function get_pro_role_slugs(): array {
+		return array(
+			self::CRM_MANAGER,
+			self::SALES_MANAGER,
+			self::SALES_REP,
+		);
+	}
+
+	/**
+	 * Provision every Pro-gated role. Sales roles are skipped when the deals
+	 * module is toggled off.
+	 *
+	 * @return void
+	 */
+	public static function provision_pro_roles(): void {
+		if ( ! self::is_pro_addon_active() ) {
+			return;
+		}
+
+		self::provision_role( self::CRM_MANAGER );
+
+		if ( ! function_exists( 'doublescale_is_module_active' ) || doublescale_is_module_active( 'deals' ) ) {
+			self::provision_crm_roles();
+		}
+	}
+
+	/**
+	 * Remove Pro-gated role definitions from wp_user_roles. User assignments
+	 * in usermeta are preserved for when Pro is re-activated.
+	 *
+	 * @return void
+	 */
+	public static function deprovision_pro_roles(): void {
+		self::deprovision_role( self::CRM_MANAGER );
+		self::deprovision_crm_roles();
+	}
+
+	/**
+	 * @return bool
+	 */
+	public static function is_pro_addon_active(): bool {
+		if ( function_exists( 'doublescale_is_pro_addon_active' ) ) {
+			return doublescale_is_pro_addon_active();
+		}
+
+		return defined( 'DOUBLESCALE_PRO_PLUGIN_FILE' );
+	}
+
+	/**
+	 * @param string $plugin Plugin basename relative to wp-content/plugins.
+	 * @return void
+	 */
+	public static function handle_pro_plugin_activated( string $plugin ): void {
+		if ( 'doublescale-pro/doublescale-pro.php' !== $plugin ) {
+			return;
+		}
+
+		self::provision_pro_roles();
+	}
+
+	/**
+	 * @param string $plugin Plugin basename relative to wp-content/plugins.
+	 * @return void
+	 */
+	public static function handle_pro_plugin_deactivated( string $plugin ): void {
+		if ( 'doublescale-pro/doublescale-pro.php' !== $plugin ) {
+			return;
+		}
+
+		self::deprovision_pro_roles();
+	}
+
+	/**
+	 * @param string $role Role slug.
+	 * @return array<int, string>|null
+	 */
+	private static function get_role_capability_list( string $role ): ?array {
+		if ( $role === self::CRM_MANAGER ) {
+			return self::get_crm_manager_capabilities();
+		}
+		if ( $role === self::SALES_MANAGER ) {
+			return self::get_sales_manager_capabilities();
+		}
+		if ( $role === self::SALES_REP ) {
+			return self::get_sales_rep_capabilities();
+		}
+		if ( $role === self::SUPPORT_MANAGER ) {
+			return self::get_support_manager_capabilities();
+		}
+		if ( $role === self::SUPPORT_AGENT ) {
+			return self::get_support_agent_capabilities();
+		}
+
+		return null;
 	}
 
 	/**
@@ -144,38 +378,48 @@ final class UserRoles {
 	 */
 	private static function get_capabilities() {
 		return array(
-			'common'            => array(
-				'doublescale_access',           // Basic CRM access
+			'common'              => array(
+				'doublescale_access',           // Basic CRM access (top-level menu + REST)
+				'read',                         // For Wordpress
+				'view_admin_dashboard',         // WP/WC: lets the user reach wp-admin
+				                                // even when they don't have edit_posts
+				                                // or manage_woocommerce. Required so
+				                                // `WC_Admin::prevent_admin_access` and
+				                                // `wc_disable_admin_bar` don't kick
+				                                // CRM/Support users out to `/my-account/`.
+			),
+			'crm_common'          => array(
 				'doublescale_view_contacts',    // View contacts
 				'doublescale_view_deals',       // View deals
 				'doublescale_view_activities',  // View activities
-				'read',                     // For Wordpress
-				// Allow CRM users into wp-admin without granting post-editing or
-				// WooCommerce store-manager privileges. WooCommerce's
-				// `prevent_admin_access()` (see WC `class-wc-admin.php::prevent_admin_access`)
-				// redirects any logged-in user that lacks `edit_posts`,
-				// `manage_woocommerce`, or `view_admin_dashboard` to the My
-				// Account frontend page — where Coming Soon mode then shows
-				// "Pardon our dust! ...". Granting `view_admin_dashboard` is
-				// the least-privileged bypass.
-				'view_admin_dashboard',
+				// NOTE: Support is intentionally NOT granted to CRM roles.
+				// Support access (view_support / manage_all_tickets /
+				// reply_own_tickets) is exclusive to the dedicated support
+				// roles. A CRM user (CRM Manager / Sales Manager / Sales Rep)
+				// only sees the Support module if an admin ALSO assigns them a
+				// support role. See get_capabilities() support_* entries.
 			),
-			self::SALES_REP     => array(
+			'support_common'      => array(
+				'doublescale_view_support',     // View support tickets (own-scope by default)
+			),
+			self::SALES_REP       => array(
 				'doublescale_edit_own_deals',     // Edit own deals
 				'doublescale_create_deals',       // Create new deals (assigned to self)
 				'doublescale_edit_own_contacts',  // Edit own contacts
 				'doublescale_create_contacts',    // Create new contacts
 				'doublescale_create_activities',  // Create activities
+				// Support caps removed — granted only by support roles.
 			),
-			self::SALES_MANAGER => array(
+			self::SALES_MANAGER   => array(
 				'doublescale_manage_deals',       // Manage all deals (CRUD for all deals)
 				'doublescale_view_all_deals',     // View all deals (assigned to anyone)
 				'doublescale_create_activities',  // Create activities
 				'doublescale_manage_contacts',    // Manage all contacts (create, edit, delete)
 				'doublescale_import_data',        // Import data
 				'doublescale_export_data',        // Export data
+				// Support caps removed — granted only by support roles.
 			),
-			self::CRM_MANAGER   => array(
+			self::CRM_MANAGER     => array(
 				'doublescale_manage',             // Full CRM management
 				'doublescale_manage_users',       // Manage CRM users
 				'doublescale_manage_settings',    // Manage CRM settings
@@ -187,7 +431,21 @@ final class UserRoles {
 				'doublescale_view_reports',       // View reports
 				'doublescale_export_data',        // Export data
 				'doublescale_import_data',        // Import data
+				// CRM Manager is the org admin of the CRM — treated like a WP
+				// admin for Support: full access (inbox, all tickets, settings)
+				// WITHOUT needing a separate support role. Sales Manager / Sales
+				// Rep do NOT get this; they still need an explicit support role.
+				'doublescale_view_support',       // See the Support module
+				'doublescale_manage_all_tickets', // See and manage every ticket
+				'doublescale_reply_own_tickets',  // Reply on tickets
 				'list_users',                  // For Wordpress List users
+			),
+			self::SUPPORT_AGENT   => array(
+				'doublescale_reply_own_tickets',  // Reply on tickets assigned to self
+			),
+			self::SUPPORT_MANAGER => array(
+				'doublescale_manage_all_tickets', // See and manage every support ticket
+				'doublescale_reply_own_tickets',  // Reply on tickets assigned to self
 			),
 		);
 	}
@@ -200,11 +458,20 @@ final class UserRoles {
 	 * @return array Array of all capabilities
 	 */
 	public static function all_capabilities() {
-		return array_merge(
-			self::get_capabilities()['common'],
-			self::get_capabilities()[ self::CRM_MANAGER ],
-			self::get_capabilities()[ self::SALES_MANAGER ],
-			self::get_capabilities()[ self::SALES_REP ]
+		$caps = self::get_capabilities();
+		return array_values(
+			array_unique(
+				array_merge(
+					$caps['common'],
+					$caps['crm_common'],
+					$caps['support_common'],
+					$caps[ self::CRM_MANAGER ],
+					$caps[ self::SALES_MANAGER ],
+					$caps[ self::SALES_REP ],
+					$caps[ self::SUPPORT_MANAGER ],
+					$caps[ self::SUPPORT_AGENT ]
+				)
+			)
 		);
 	}
 
@@ -218,10 +485,235 @@ final class UserRoles {
 	 */
 	public static function get_roles() {
 		return array(
-			self::CRM_MANAGER   => __( 'CRM Manager', 'doublescale' ),
-			self::SALES_MANAGER => __( 'Sales Manager', 'doublescale' ),
-			self::SALES_REP     => __( 'Sales Rep', 'doublescale' ),
+			self::CRM_MANAGER     => __( 'CRM Manager', 'doublescale' ),
+			self::SALES_MANAGER   => __( 'Sales Manager', 'doublescale' ),
+			self::SALES_REP       => __( 'Sales Rep', 'doublescale' ),
+			self::SUPPORT_MANAGER => __( 'Support Manager', 'doublescale' ),
+			self::SUPPORT_AGENT   => __( 'Support Agent', 'doublescale' ),
 		);
+	}
+
+	/**
+	 * Whether a DoubleScale role should exist / grant caps given Pro + module state.
+	 *
+	 * @param string $role Role slug.
+	 * @return bool
+	 */
+	public static function is_role_module_enabled( string $role ): bool {
+		if ( ! isset( self::get_roles()[ $role ] ) ) {
+			return false;
+		}
+
+		$pro_active    = self::is_pro_addon_active();
+		$is_support    = in_array( $role, array( self::SUPPORT_AGENT, self::SUPPORT_MANAGER ), true );
+		$is_deals_role = in_array( $role, array( self::SALES_REP, self::SALES_MANAGER ), true );
+
+		if ( ! $pro_active && ! $is_support ) {
+			return false;
+		}
+
+		if ( $is_support && function_exists( 'doublescale_is_module_active' ) && ! doublescale_is_module_active( 'support' ) ) {
+			return false;
+		}
+
+		if ( $is_deals_role && function_exists( 'doublescale_is_module_active' ) && ! doublescale_is_module_active( 'deals' ) ) {
+			return false;
+		}
+
+		return true;
+	}
+
+	/**
+	 * Whether the role may be assigned to a user (module on + role definition exists).
+	 *
+	 * @param string $role Role slug.
+	 * @return bool
+	 */
+	public static function is_role_assignable( string $role ): bool {
+		if ( ! self::is_role_module_enabled( $role ) ) {
+			return false;
+		}
+
+		return null !== get_role( $role );
+	}
+
+	/**
+	 * Every DoubleScale role slug (for listing team members and resolving
+	 * effective roles — includes roles whose module is temporarily off).
+	 *
+	 * @return array<int, string>
+	 */
+	public static function get_known_role_slugs(): array {
+		return array_keys( self::get_roles() );
+	}
+
+	/**
+	 * Returns the list of role slugs that can be newly assigned through the Team
+	 * settings UI / REST endpoints. Module-disabled roles stay on existing users
+	 * but cannot be added until the module is turned back on.
+	 *
+	 * @return array<int, string>
+	 */
+	public static function get_assignable_role_slugs(): array {
+		return array_values(
+			array_filter(
+				self::get_known_role_slugs(),
+				array( self::class, 'is_role_assignable' )
+			)
+		);
+	}
+
+	/**
+	 * Remove role definitions that belong to a disabled module (covers manual
+	 * tampering with the `user_roles` option in wp_options).
+	 *
+	 * @return void
+	 */
+	public static function enforce_module_scoped_roles(): void {
+		foreach ( array_keys( self::get_roles() ) as $role ) {
+			if ( self::is_role_module_enabled( $role ) ) {
+				continue;
+			}
+			self::deprovision_role( $role );
+		}
+	}
+
+	/**
+	 * Block assignment paths outside the Team UI (WP Users screen, direct API).
+	 *
+	 * @return void
+	 */
+	public static function register_enforcement_hooks(): void {
+		add_action( 'init', array( self::class, 'enforce_module_scoped_roles' ), 1 );
+		add_filter( 'editable_roles', array( self::class, 'filter_editable_roles' ) );
+		add_filter( 'user_has_cap', array( self::class, 'filter_capabilities_for_module_state' ), 99, 4 );
+		add_action( 'activated_plugin', array( self::class, 'handle_pro_plugin_activated' ), 10, 1 );
+		add_action( 'deactivated_plugin', array( self::class, 'handle_pro_plugin_deactivated' ), 10, 1 );
+	}
+
+	/**
+	 * @param array<string, string> $roles Editable roles for the Users screen.
+	 * @return array<string, string>
+	 */
+	public static function filter_editable_roles( array $roles ): array {
+		foreach ( array_keys( self::get_roles() ) as $slug ) {
+			if ( ! self::is_role_assignable( $slug ) && isset( $roles[ $slug ] ) ) {
+				unset( $roles[ $slug ] );
+			}
+		}
+
+		return $roles;
+	}
+
+	/**
+	 * Deny DoubleScale caps when the owning module is off, even if someone
+	 * re-inserted the role into wp_options or assigned it directly.
+	 *
+	 * @param array<string, bool> $allcaps All capabilities for the user.
+	 * @param array<int, string>  $caps    Requested capabilities.
+	 * @param array<int, mixed>   $args    Capability check args.
+	 * @param \WP_User            $user    User object.
+	 * @return array<string, bool>
+	 */
+	public static function filter_capabilities_for_module_state( $allcaps, $caps, $args, $user ) {
+		if ( ! $user instanceof \WP_User ) {
+			return $allcaps;
+		}
+
+		if ( in_array( self::ADMINISTRATOR, (array) $user->roles, true ) ) {
+			return $allcaps;
+		}
+
+		$user_roles = (array) $user->roles;
+
+		foreach ( $user_roles as $role ) {
+			if ( ! isset( self::get_roles()[ $role ] ) || self::is_role_module_enabled( $role ) ) {
+				continue;
+			}
+
+			$role_caps = self::get_role_capability_list( $role );
+			if ( null === $role_caps ) {
+				continue;
+			}
+
+			foreach ( $role_caps as $cap ) {
+				unset( $allcaps[ $cap ] );
+			}
+		}
+
+		if ( function_exists( 'doublescale_is_module_active' ) && ! doublescale_is_module_active( 'support' ) ) {
+			foreach ( self::get_support_capability_slugs() as $cap ) {
+				unset( $allcaps[ $cap ] );
+			}
+		}
+
+		if (
+			function_exists( 'doublescale_is_module_active' )
+			&& ! doublescale_is_module_active( 'deals' )
+			&& ! in_array( self::CRM_MANAGER, $user_roles, true )
+		) {
+			foreach ( self::get_deals_capability_slugs() as $cap ) {
+				unset( $allcaps[ $cap ] );
+			}
+		}
+
+		return $allcaps;
+	}
+
+	/**
+	 * @return array<int, string>
+	 */
+	private static function get_support_capability_slugs(): array {
+		$caps = self::get_capabilities();
+
+		return array_values(
+			array_unique(
+				array_merge(
+					$caps['support_common'],
+					$caps[ self::SUPPORT_MANAGER ],
+					$caps[ self::SUPPORT_AGENT ]
+				)
+			)
+		);
+	}
+
+	/**
+	 * @return array<int, string>
+	 */
+	private static function get_deals_capability_slugs(): array {
+		$caps = self::get_capabilities();
+
+		return array_values(
+			array_unique(
+				array_merge(
+					$caps['crm_common'],
+					$caps[ self::SALES_REP ],
+					$caps[ self::SALES_MANAGER ]
+				)
+			)
+		);
+	}
+
+	/**
+	 * Pick the highest-priority assignable role from a set of role slugs.
+	 *
+	 * Priority follows {@see get_roles()} order (highest → lowest):
+	 * CRM Manager > Sales Manager > Sales Rep > Support Manager > Support Agent.
+	 * When a user holds several DoubleScale roles (e.g. CRM Manager AND Sales
+	 * Rep), this returns the one that should drive their effective permissions
+	 * (CRM Manager). Administrator is intentionally NOT considered here — it is
+	 * a WP role handled separately by {@see Permissions::get_user_role()}.
+	 *
+	 * @param array<int, string> $roles Role slugs to choose from (e.g. a user's roles).
+	 * @return string|null The highest-priority assignable role, or null if none match.
+	 */
+	public static function get_highest_role( array $roles ): ?string {
+		foreach ( self::get_known_role_slugs() as $role ) {
+			if ( in_array( $role, $roles, true ) ) {
+				return $role;
+			}
+		}
+		return null;
 	}
 
 	/**
@@ -243,10 +735,16 @@ final class UserRoles {
 	 * @return array Array of CRM manager capabilities
 	 */
 	public static function get_crm_manager_capabilities() {
-		return array_merge(
-			self::get_capabilities()['common'],
-			self::get_capabilities()[ self::CRM_MANAGER ],
-			self::get_capabilities()[ self::SALES_REP ]
+		$caps = self::get_capabilities();
+		return array_values(
+			array_unique(
+				array_merge(
+					$caps['common'],
+					$caps['crm_common'],
+					$caps[ self::CRM_MANAGER ],
+					$caps[ self::SALES_REP ]
+				)
+			)
 		);
 	}
 
@@ -260,10 +758,16 @@ final class UserRoles {
 	 * @return array Array of sales manager capabilities
 	 */
 	public static function get_sales_manager_capabilities() {
-		return array_merge(
-			self::get_capabilities()['common'],
-			self::get_capabilities()[ self::SALES_REP ],
-			self::get_capabilities()[ self::SALES_MANAGER ]
+		$caps = self::get_capabilities();
+		return array_values(
+			array_unique(
+				array_merge(
+					$caps['common'],
+					$caps['crm_common'],
+					$caps[ self::SALES_REP ],
+					$caps[ self::SALES_MANAGER ]
+				)
+			)
 		);
 	}
 
@@ -275,9 +779,170 @@ final class UserRoles {
 	 * @return array Array of sales rep capabilities
 	 */
 	public static function get_sales_rep_capabilities() {
-		return array_merge(
-			self::get_capabilities()['common'],
-			self::get_capabilities()[ self::SALES_REP ]
+		$caps = self::get_capabilities();
+		return array_values(
+			array_unique(
+				array_merge(
+					$caps['common'],
+					$caps['crm_common'],
+					$caps[ self::SALES_REP ]
+				)
+			)
+		);
+	}
+
+	/**
+	 * Get support manager capabilities
+	 *
+	 * Support Manager can see and act on every ticket and is not bound by
+	 * `agent_user_id` ownership.
+	 *
+	 * @return array
+	 */
+	public static function get_support_manager_capabilities() {
+		$caps = self::get_capabilities();
+		return array_values(
+			array_unique(
+				array_merge(
+					$caps['common'],
+					$caps['support_common'],
+					$caps[ self::SUPPORT_MANAGER ]
+				)
+			)
+		);
+	}
+
+	/**
+	 * Get support agent capabilities
+	 *
+	 * Support Agent only sees tickets where they are the assigned agent and
+	 * can reply / change status on those tickets.
+	 *
+	 * @return array
+	 */
+	public static function get_support_agent_capabilities() {
+		$caps = self::get_capabilities();
+		return array_values(
+			array_unique(
+				array_merge(
+					$caps['common'],
+					$caps['support_common'],
+					$caps[ self::SUPPORT_AGENT ]
+				)
+			)
+		);
+	}
+
+	/**
+	 * Provision DoubleScale roles on existing installs without requiring a
+	 * plugin re-activation or version bump. Idempotent: stamps an option so
+	 * subsequent boots are a no-op. Bumping {@see ROLES_PROVISION_VERSION}
+	 * forces re-provisioning when role/cap definitions change.
+	 *
+	 * @return void
+	 */
+	public static function ensure_provisioned() {
+		$option_key      = 'doublescale_roles_provisioned';
+		$current_version = (string) get_option( $option_key, '' );
+		if ( self::ROLES_PROVISION_VERSION === $current_version ) {
+			return;
+		}
+
+		self::add_roles_and_capabilities();
+		update_option( $option_key, self::ROLES_PROVISION_VERSION, false );
+	}
+
+	/**
+	 * Bump this string when the role-to-capability map changes so existing
+	 * installs re-run {@see add_roles_and_capabilities()} on next boot.
+	 */
+	private const ROLES_PROVISION_VERSION = '2026-06-09-module-scoped-roles';
+
+	/**
+	 * Allow logged-in users with any DoubleScale role to bypass WooCommerce's
+	 * "coming soon" mode. WC otherwise only lets `manage_woocommerce` holders
+	 * through, which 404-style-blocks our CRM / Support users from reaching
+	 * `wp-admin/admin.php?page=doublescale`.
+	 *
+	 * Wired from {@see CoreModule::boot()} alongside {@see LoginRedirect}.
+	 *
+	 * @return void
+	 */
+	public static function register_woocommerce_bypass() {
+		add_filter(
+			'woocommerce_coming_soon_exclude',
+			static function ( $exclude ) {
+				if ( $exclude || ! is_user_logged_in() ) {
+					return $exclude;
+				}
+
+				$user = wp_get_current_user();
+				if ( ! $user instanceof \WP_User ) {
+					return $exclude;
+				}
+
+				$doublescale_roles = array_keys( self::get_roles() );
+				if ( array_intersect( $doublescale_roles, (array) $user->roles ) ) {
+					return true;
+				}
+
+				return $exclude;
+			}
+		);
+
+		// WC's `WC_Admin::prevent_admin_access` redirects any user without
+		// `edit_posts` / `manage_woocommerce` / `view_admin_dashboard` to
+		// `/my-account/` on every admin pageload. CRM Manager has full
+		// edit_posts via WP, but Support Agent / Support Manager (and any
+		// future read-only CRM role) do not — they'd otherwise get bounced
+		// straight back to the storefront. Short-circuit that filter for
+		// every DoubleScale role.
+		add_filter(
+			'woocommerce_prevent_admin_access',
+			static function ( $prevent ) {
+				if ( ! $prevent || ! is_user_logged_in() ) {
+					return $prevent;
+				}
+
+				$user = wp_get_current_user();
+				if ( ! $user instanceof \WP_User ) {
+					return $prevent;
+				}
+
+				$doublescale_roles = array_keys( self::get_roles() );
+				if ( array_intersect( $doublescale_roles, (array) $user->roles ) ) {
+					return false;
+				}
+
+				return $prevent;
+			}
+		);
+
+		// Symmetric fix for WC's admin bar suppression. Same caps check as
+		// {@see prevent_admin_access}, but applied to the toolbar that
+		// shows site-wide at the top of every page. Without this, a Support
+		// Agent / Manager sees no admin bar on the frontend even though
+		// they have wp-admin access.
+		add_filter(
+			'show_admin_bar',
+			static function ( $show ) {
+				if ( $show || ! is_user_logged_in() ) {
+					return $show;
+				}
+
+				$user = wp_get_current_user();
+				if ( ! $user instanceof \WP_User ) {
+					return $show;
+				}
+
+				$doublescale_roles = array_keys( self::get_roles() );
+				if ( array_intersect( $doublescale_roles, (array) $user->roles ) ) {
+					return true;
+				}
+
+				return $show;
+			},
+			999
 		);
 	}
 }

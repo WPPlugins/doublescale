@@ -23,6 +23,7 @@ use DoubleScale\Modules\Automations\Services\RulesManager;
 use DoubleScale\Core\MergeTags\MergeTagsManager;
 use DoubleScale\Modules\Contacts\ImportExport\Importers\Manager as Importers_Manager;
 use DoubleScale\Core\UserRoles\Permissions;
+use DoubleScale\Core\UserRoles\UserRoles;
 use DoubleScale\Website\License;
 
 /**
@@ -57,10 +58,21 @@ final class AdminConfig {
 		// {@see BookingCapabilities::get_all_capabilities()} resolved via
 		// WP's `current_user_can()`. Lets `requiredCapability:` arrays in
 		// `registerAdminPage` reference booking caps directly.
+		// Support role flags use role MEMBERSHIP (not the single highest role)
+		// so capabilities merge: a user who is e.g. Sales Rep + Support Manager
+		// still gets the Support Manager flags (settings access, manage-all
+		// tickets) on top of their sales permissions.
 		$user_capabilities = array(
-			'doublescale_crm_manager'   => Permissions::is_crm_manager(),
-			'doublescale_sales_manager' => Permissions::is_sales_manager(),
-			'doublescale_sales_rep'     => Permissions::is_sales_rep(),
+			'doublescale_crm_manager'             => Permissions::is_crm_manager(),
+			'doublescale_sales_manager'           => Permissions::is_sales_manager(),
+			'doublescale_sales_rep'               => Permissions::is_sales_rep(),
+			'doublescale_support_manager'         => Permissions::user_has_role( UserRoles::SUPPORT_MANAGER ),
+			'doublescale_support_agent'           => Permissions::user_has_role( UserRoles::SUPPORT_AGENT ),
+			'doublescale_view_support'            => Permissions::has_support_access(),
+			'doublescale_manage_all_tickets'      => Permissions::can_manage_all_tickets(),
+			// Mailbox/settings gate (manager-tier): admins, CRM Managers, and
+			// Support Managers. Support Agents + Sales roles are excluded.
+			'doublescale_manage_support_settings' => Permissions::can_access_support_settings(),
 		);
 
 		if ( class_exists( \DoubleScale\Modules\Booking\Capabilities::class ) ) {
@@ -106,9 +118,9 @@ final class AdminConfig {
 				/** Base URL for DoubleScale Pro plugin assets (optional; empty when Pro is not active). */
 				'proPluginDirUrl'     => defined( 'DOUBLESCALE_PRO_PLUGIN_URL' ) ? DOUBLESCALE_PRO_PLUGIN_URL : '',
 				'siteUrl'             => site_url(),
-				'forms'               => class_exists( '\DoubleScale\Pro\Modules\Forms\Services\FormsManager' )
-					? \DoubleScale\Pro\Modules\Forms\Services\FormsManager::instance()->get_options()
-					: array(),
+			'forms'               => class_exists( '\DoubleScale\Modules\Forms\Services\FormsManager' )
+				? \DoubleScale\Modules\Forms\Services\FormsManager::instance()->get_options()
+				: array(),
 				'filtersGroups'       => FiltersManager::instance()->get_groups(),
 				'customFieldsTypes'   => class_exists( \DoubleScale\Pro\Modules\CustomFields\CustomFieldsManager::class ) ? \DoubleScale\Pro\Modules\CustomFields\CustomFieldsManager::instance()->get_options() : array(),
 				'contactFieldsGroups' => Utils::get_contact_fields(),

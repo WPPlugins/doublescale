@@ -73,11 +73,9 @@ function doublescale_phantom_module_toggle_slugs(): array {
 	$slugs = array(
 		'analytics',
 		'deals',
-		'forms',
 		'inbox',
 		'integrations',
 		'leadscoring',
-		'notifications',
 		'tasks',
 	);
 
@@ -109,11 +107,6 @@ function doublescale_phantom_module_admin_meta( string $slug ): ?array {
 				'label'       => __( 'Pipelines & Deals', 'doublescale' ),
 				'description' => __( 'Manage sales pipelines, deal stages, and track deal progress.', 'doublescale' ),
 			);
-		case 'forms':
-			return array(
-				'label'       => __( 'Forms', 'doublescale' ),
-				'description' => __( 'Build and embed contact-capture forms that sync with your CRM.', 'doublescale' ),
-			);
 		case 'inbox':
 			return array(
 				'label'       => __( 'Inbox', 'doublescale' ),
@@ -128,11 +121,6 @@ function doublescale_phantom_module_admin_meta( string $slug ): ?array {
 			return array(
 				'label'       => __( 'Lead scoring', 'doublescale' ),
 				'description' => __( 'Score contacts from behavior and profile data for prioritization.', 'doublescale' ),
-			);
-		case 'notifications':
-			return array(
-				'label'       => __( 'Notifications', 'doublescale' ),
-				'description' => __( 'In-app and push notifications for campaigns, deals, tasks, and more.', 'doublescale' ),
 			);
 		case 'tasks':
 			return array(

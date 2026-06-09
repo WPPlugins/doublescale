@@ -214,6 +214,11 @@ final class Module extends AbstractModule {
 		if ( ! get_option( 'doublescale_booking_caps_assigned' ) ) {
 			Capabilities::assign_capabilities_for_user_roles();
 			update_option( 'doublescale_booking_caps_assigned', true );
+			// The WP_User object was loaded before these caps existed on the
+			// role; re-read role capabilities so current_user_can() returns
+			// true for booking caps on this very first request (AdminConfig
+			// emits userCapabilities to the SPA).
+			wp_get_current_user()->get_role_caps();
 		}
 
 		$this->register_provisioner_hooks( $container );
@@ -275,6 +280,26 @@ final class Module extends AbstractModule {
 			}
 
 			update_option( 'doublescale_booking_provisioned', true );
+		}
+
+		// One-shot cleanup for installs that accumulated duplicate host calendars
+		// before ensure_host_calendar() became dedupe-aware. Merges each user's
+		// duplicate host calendars down to a single canonical row. Gated by its
+		// own option so it runs exactly once per install.
+		if ( ! get_option( 'doublescale_booking_host_calendars_deduped' ) ) {
+			$provisioner = $container->get( Services\BookingProvisioner::class );
+
+			$duplicate_user_ids = Models\CalendarModel::query()
+				->where( 'type', 'host' )
+				->groupBy( 'user_id' )
+				->havingRaw( 'COUNT(*) > 1' )
+				->pluck( 'user_id' );
+
+			foreach ( $duplicate_user_ids as $user_id ) {
+				$provisioner->dedupe_host_calendars( (int) $user_id );
+			}
+
+			update_option( 'doublescale_booking_host_calendars_deduped', true );
 		}
 
 		$resolve = static function () use ( $container ): Services\BookingProvisioner {

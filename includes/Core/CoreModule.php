@@ -78,6 +78,9 @@ final class CoreModule extends AbstractModule {
 		\DoubleScale\Modules\Contacts\Services\SubscriptionManager::instance();
 		\DoubleScale\Modules\Contacts\CustomMetabox::get_instance();
 		\DoubleScale\Core\UserRoles\UserRoles::instance();
+		\DoubleScale\Core\UserRoles\UserRoles::register_woocommerce_bypass();
+		\DoubleScale\Core\UserRoles\UserRoles::register_enforcement_hooks();
+		\DoubleScale\Core\UserRoles\UserRoles::ensure_provisioned();
 		\DoubleScale\Core\UserRoles\LoginRedirect::instance();
 		\DoubleScale\Core\UserRoles\WooCommerceCompat::instance();
 		\DoubleScale\Database\Install::init();
@@ -96,12 +99,6 @@ final class CoreModule extends AbstractModule {
 		add_filter( 'doublescale_log_handler_register', array( $this, 'register_log_handlers' ) );
 		add_action( 'init', array( $this, 'register_contact_meta_table' ) );
 		add_action( 'init', array( $this, 'register_cron_schedules' ) );
-
-		add_action(
-			'rest_api_init',
-			array( Rest\Controllers\RestNotificationShimController::class, 'register_late_shims' ),
-			999
-		);
 
 		add_action( 'doublescale_daily_doublescale_daily3', array( \DoubleScale\Core\Tasks::class, 'cleanup_old_tasks' ) );
 
