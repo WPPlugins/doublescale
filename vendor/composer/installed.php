@@ -3,7 +3,7 @@
         'name' => 'doublescale/doublescale',
         'pretty_version' => 'dev-main',
         'version' => 'dev-main',
-        'reference' => '0879a34257e610bd95b8e0aa4cf91cec4b854216',
+        'reference' => '20083341e90337e774940268670433c7b3b09663',
         'type' => 'wordpress-plugin',
         'install_path' => __DIR__ . '/../../',
         'aliases' => array(),
@@ -22,7 +22,7 @@
         'doublescale/doublescale' => array(
             'pretty_version' => 'dev-main',
             'version' => 'dev-main',
-            'reference' => '0879a34257e610bd95b8e0aa4cf91cec4b854216',
+            'reference' => '20083341e90337e774940268670433c7b3b09663',
             'type' => 'wordpress-plugin',
             'install_path' => __DIR__ . '/../../',
             'aliases' => array(),

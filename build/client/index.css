@@ -3780,6 +3780,9 @@ video {
 }.text-\[\#EF4444\] {
   --tw-text-opacity: 1;
   color: rgb(239 68 68 / var(--tw-text-opacity, 1));
+}.text-\[\#F59E0B\] {
+  --tw-text-opacity: 1;
+  color: rgb(245 158 11 / var(--tw-text-opacity, 1));
 }.text-\[\#FF4D4F\] {
   --tw-text-opacity: 1;
   color: rgb(255 77 79 / var(--tw-text-opacity, 1));
@@ -10866,6 +10869,9 @@ video {
 }.text-\[\#EF4444\]{
   --tw-text-opacity: 1;
   color: rgb(239 68 68 / var(--tw-text-opacity, 1));
+}.text-\[\#F59E0B\]{
+  --tw-text-opacity: 1;
+  color: rgb(245 158 11 / var(--tw-text-opacity, 1));
 }.text-\[\#FF4D4F\]{
   --tw-text-opacity: 1;
   color: rgb(255 77 79 / var(--tw-text-opacity, 1));
