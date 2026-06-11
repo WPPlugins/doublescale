@@ -2159,7 +2159,7 @@ video {
   border-color: hsl(var(--border) / 0.6) !important;
 }.\!border-brandPrimary {
   --tw-border-opacity: 1 !important;
-  border-color: rgb(58 58 153 / var(--tw-border-opacity, 1)) !important;
+  border-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-border-opacity, 1)) !important;
 }.\!border-destructive {
   border-color: hsl(var(--destructive)) !important;
 }.border-\[\#0EA473\] {
@@ -2333,11 +2333,11 @@ video {
   border-color: hsl(var(--border) / 0.8);
 }.border-brandPrimary {
   --tw-border-opacity: 1;
-  border-color: rgb(58 58 153 / var(--tw-border-opacity, 1));
+  border-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-border-opacity, 1));
 }.border-brandPrimary\/25 {
-  border-color: rgb(58 58 153 / 0.25);
+  border-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.25);
 }.border-brandPrimary\/40 {
-  border-color: rgb(58 58 153 / 0.4);
+  border-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.4);
 }.border-destructive {
   border-color: hsl(var(--destructive));
 }.border-destructive\/20 {
@@ -2793,15 +2793,15 @@ video {
   background-color: hsl(var(--border));
 }.bg-brandPrimary {
   --tw-bg-opacity: 1;
-  background-color: rgb(58 58 153 / var(--tw-bg-opacity, 1));
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-bg-opacity, 1));
 }.bg-brandPrimary\/10 {
-  background-color: rgb(58 58 153 / 0.1);
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.1);
 }.bg-brandPrimary\/15 {
-  background-color: rgb(58 58 153 / 0.15);
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.15);
 }.bg-brandPrimary\/5 {
-  background-color: rgb(58 58 153 / 0.05);
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.05);
 }.bg-brandPrimary\/\[0\.04\] {
-  background-color: rgb(58 58 153 / 0.04);
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.04);
 }.bg-card {
   background-color: hsl(var(--card));
 }.bg-card\/95 {
@@ -3544,7 +3544,7 @@ video {
   color: rgb(225 59 59 / var(--tw-text-opacity, 1)) !important;
 }.\!text-brandPrimary {
   --tw-text-opacity: 1 !important;
-  color: rgb(58 58 153 / var(--tw-text-opacity, 1)) !important;
+  color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-text-opacity, 1)) !important;
 }.\!text-foreground {
   color: hsl(var(--foreground)) !important;
 }.\!text-muted-foreground {
@@ -3831,7 +3831,7 @@ video {
   color: rgb(30 58 138 / var(--tw-text-opacity, 1));
 }.text-brandPrimary {
   --tw-text-opacity: 1;
-  color: rgb(58 58 153 / var(--tw-text-opacity, 1));
+  color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-text-opacity, 1));
 }.text-card-foreground {
   color: hsl(var(--card-foreground));
 }.text-color-primary-text {
@@ -4212,7 +4212,7 @@ video {
   --tw-ring-color: hsl(var(--border) / 0.5);
 }.ring-brandPrimary {
   --tw-ring-opacity: 1;
-  --tw-ring-color: rgb(58 58 153 / var(--tw-ring-opacity, 1));
+  --tw-ring-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-ring-opacity, 1));
 }.ring-foreground\/30 {
   --tw-ring-color: hsl(var(--foreground) / 0.3);
 }.ring-indigo-950\/10 {
@@ -4453,11 +4453,11 @@ video {
   border-color: hsl(var(--border) / 0.8);
 }.hover\:border-brandPrimary:hover {
   --tw-border-opacity: 1;
-  border-color: rgb(58 58 153 / var(--tw-border-opacity, 1));
+  border-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-border-opacity, 1));
 }.hover\:border-brandPrimary\/40:hover {
-  border-color: rgb(58 58 153 / 0.4);
+  border-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.4);
 }.hover\:border-brandPrimary\/60:hover {
-  border-color: rgb(58 58 153 / 0.6);
+  border-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.6);
 }.hover\:border-destructive:hover {
   border-color: hsl(var(--destructive));
 }.hover\:border-gray-300:hover {
@@ -4567,21 +4567,21 @@ video {
   background-color: rgb(29 78 216 / var(--tw-bg-opacity, 1));
 }.hover\:bg-brandPrimary:hover {
   --tw-bg-opacity: 1;
-  background-color: rgb(58 58 153 / var(--tw-bg-opacity, 1));
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-bg-opacity, 1));
 }.hover\:bg-brandPrimary\/10:hover {
-  background-color: rgb(58 58 153 / 0.1);
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.1);
 }.hover\:bg-brandPrimary\/15:hover {
-  background-color: rgb(58 58 153 / 0.15);
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.15);
 }.hover\:bg-brandPrimary\/5:hover {
-  background-color: rgb(58 58 153 / 0.05);
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.05);
 }.hover\:bg-brandPrimary\/90:hover {
-  background-color: rgb(58 58 153 / 0.9);
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.9);
 }.hover\:bg-brandPrimary\/\[0\.02\]:hover {
-  background-color: rgb(58 58 153 / 0.02);
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.02);
 }.hover\:bg-brandPrimary\/\[0\.04\]:hover {
-  background-color: rgb(58 58 153 / 0.04);
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.04);
 }.hover\:bg-brandPrimary\/\[0\.08\]:hover {
-  background-color: rgb(58 58 153 / 0.08);
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.08);
 }.hover\:bg-destructive\/10:hover {
   background-color: hsl(var(--destructive) / 0.1);
 }.hover\:bg-destructive\/90:hover {
@@ -4696,9 +4696,9 @@ video {
   color: rgb(0 0 0 / var(--tw-text-opacity, 1));
 }.hover\:text-brandPrimary:hover {
   --tw-text-opacity: 1;
-  color: rgb(58 58 153 / var(--tw-text-opacity, 1));
+  color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-text-opacity, 1));
 }.hover\:text-brandPrimary\/80:hover {
-  color: rgb(58 58 153 / 0.8);
+  color: rgb(var(--ds-brand-primary, 58 58 153) / 0.8);
 }.hover\:text-destructive:hover {
   color: hsl(var(--destructive));
 }.hover\:text-destructive\/80:hover {
@@ -4793,7 +4793,7 @@ video {
   border-color: rgb(101 73 202 / var(--tw-border-opacity, 1));
 }.focus\:border-brandPrimary:focus {
   --tw-border-opacity: 1;
-  border-color: rgb(58 58 153 / var(--tw-border-opacity, 1));
+  border-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-border-opacity, 1));
 }.focus\:border-primary:focus {
   border-color: hsl(var(--primary));
 }.focus\:border-transparent:focus {
@@ -4841,9 +4841,9 @@ video {
   --tw-ring-opacity: 1;
   --tw-ring-color: rgb(59 130 246 / var(--tw-ring-opacity, 1));
 }.focus\:ring-brandPrimary\/20:focus {
-  --tw-ring-color: rgb(58 58 153 / 0.2);
+  --tw-ring-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.2);
 }.focus\:ring-brandPrimary\/30:focus {
-  --tw-ring-color: rgb(58 58 153 / 0.3);
+  --tw-ring-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.3);
 }.focus\:ring-primary:focus {
   --tw-ring-color: hsl(var(--primary));
 }.focus\:ring-ring:focus {
@@ -4854,14 +4854,14 @@ video {
   --tw-ring-offset-width: 2px;
 }.focus\:hover\:bg-brandPrimary:hover:focus {
   --tw-bg-opacity: 1;
-  background-color: rgb(58 58 153 / var(--tw-bg-opacity, 1));
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-bg-opacity, 1));
 }.focus-visible\:z-\[11\]:focus-visible {
   z-index: 11;
 }.focus-visible\:border-0:focus-visible {
   border-width: 0px;
 }.focus-visible\:\!border-brandPrimary:focus-visible {
   --tw-border-opacity: 1 !important;
-  border-color: rgb(58 58 153 / var(--tw-border-opacity, 1)) !important;
+  border-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-border-opacity, 1)) !important;
 }.focus-visible\:border-\[\#6549CA\]:focus-visible {
   --tw-border-opacity: 1;
   border-color: rgb(101 73 202 / var(--tw-border-opacity, 1));
@@ -4869,7 +4869,7 @@ video {
   border-color: hsl(var(--border));
 }.focus-visible\:border-brandPrimary:focus-visible {
   --tw-border-opacity: 1;
-  border-color: rgb(58 58 153 / var(--tw-border-opacity, 1));
+  border-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-border-opacity, 1));
 }.focus-visible\:border-destructive:focus-visible {
   border-color: hsl(var(--destructive));
 }.focus-visible\:border-red-500:focus-visible {
@@ -4902,17 +4902,17 @@ video {
   --tw-ring-shadow: var(--tw-ring-inset) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color);
   box-shadow: var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow, 0 0 #0000);
 }.focus-visible\:\!ring-brandPrimary\/20:focus-visible {
-  --tw-ring-color: rgb(58 58 153 / 0.2) !important;
+  --tw-ring-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.2) !important;
 }.focus-visible\:\!ring-destructive\/20:focus-visible {
   --tw-ring-color: hsl(var(--destructive) / 0.2) !important;
 }.focus-visible\:ring-\[\#6549CA\]\/20:focus-visible {
   --tw-ring-color: rgb(101 73 202 / 0.2);
 }.focus-visible\:ring-brandPrimary\/20:focus-visible {
-  --tw-ring-color: rgb(58 58 153 / 0.2);
+  --tw-ring-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.2);
 }.focus-visible\:ring-brandPrimary\/30:focus-visible {
-  --tw-ring-color: rgb(58 58 153 / 0.3);
+  --tw-ring-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.3);
 }.focus-visible\:ring-brandPrimary\/35:focus-visible {
-  --tw-ring-color: rgb(58 58 153 / 0.35);
+  --tw-ring-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.35);
 }.focus-visible\:ring-destructive\/20:focus-visible {
   --tw-ring-color: hsl(var(--destructive) / 0.2);
 }.focus-visible\:ring-indigo-500\/30:focus-visible {
@@ -4948,7 +4948,7 @@ video {
 }.active\:cursor-grabbing:active {
   cursor: grabbing;
 }.active\:bg-brandPrimary\/80:active {
-  background-color: rgb(58 58 153 / 0.8);
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.8);
 }.active\:bg-sidebar-accent:active {
   background-color: hsl(var(--sidebar-accent));
 }.active\:bg-transparent:active {
@@ -4991,7 +4991,7 @@ video {
   --tw-scale-y: 1.05;
   transform: translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y));
 }.group:hover .group-hover\:bg-brandPrimary\/15 {
-  background-color: rgb(58 58 153 / 0.15);
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.15);
 }.group:hover .group-hover\:bg-opacity-50 {
   --tw-bg-opacity: 0.5;
 }.group\/menu-item:hover .group-hover\/menu-item\:opacity-100 {
@@ -5077,20 +5077,20 @@ video {
   border-color: rgb(255 255 255 / var(--tw-border-opacity, 1));
 }.data-\[state\=open\]\:border-brandPrimary[data-state="open"] {
   --tw-border-opacity: 1;
-  border-color: rgb(58 58 153 / var(--tw-border-opacity, 1));
+  border-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-border-opacity, 1));
 }.data-\[active\=true\]\:bg-sidebar-accent[data-active="true"] {
   background-color: hsl(var(--sidebar-accent));
 }.data-\[range-end\=true\]\:bg-brandPrimary[data-range-end="true"] {
   --tw-bg-opacity: 1;
-  background-color: rgb(58 58 153 / var(--tw-bg-opacity, 1));
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-bg-opacity, 1));
 }.data-\[range-middle\=true\]\:bg-transparent[data-range-middle="true"] {
   background-color: transparent;
 }.data-\[range-start\=true\]\:bg-brandPrimary[data-range-start="true"] {
   --tw-bg-opacity: 1;
-  background-color: rgb(58 58 153 / var(--tw-bg-opacity, 1));
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-bg-opacity, 1));
 }.data-\[selected-single\=true\]\:bg-brandPrimary[data-selected-single="true"] {
   --tw-bg-opacity: 1;
-  background-color: rgb(58 58 153 / var(--tw-bg-opacity, 1));
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-bg-opacity, 1));
 }.data-\[selected\=true\]\:bg-accent[data-selected="true"] {
   background-color: hsl(var(--accent));
 }.data-\[state\=active\]\:bg-background[data-state="active"] {
@@ -5101,13 +5101,13 @@ video {
   background-color: transparent;
 }.data-\[state\=checked\]\:bg-brandPrimary[data-state="checked"] {
   --tw-bg-opacity: 1;
-  background-color: rgb(58 58 153 / var(--tw-bg-opacity, 1));
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-bg-opacity, 1));
 }.data-\[state\=checked\]\:bg-primary[data-state="checked"] {
   background-color: hsl(var(--primary));
 }.data-\[state\=open\]\:bg-accent[data-state="open"] {
   background-color: hsl(var(--accent));
 }.data-\[state\=open\]\:bg-brandPrimary\/\[0\.08\][data-state="open"] {
-  background-color: rgb(58 58 153 / 0.08);
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.08);
 }.data-\[state\=open\]\:bg-secondary[data-state="open"] {
   background-color: hsl(var(--secondary));
 }.data-\[state\=selected\]\:bg-muted[data-state="selected"] {
@@ -5190,7 +5190,7 @@ video {
   --tw-ring-shadow: var(--tw-ring-inset) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color);
   box-shadow: var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow, 0 0 #0000);
 }.data-\[state\=open\]\:ring-brandPrimary\/20[data-state="open"] {
-  --tw-ring-color: rgb(58 58 153 / 0.2);
+  --tw-ring-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.2);
 }.data-\[state\=closed\]\:duration-300[data-state="closed"] {
   transition-duration: 300ms;
 }.data-\[state\=open\]\:duration-500[data-state="open"] {
@@ -5265,15 +5265,15 @@ video {
   animation-duration: 500ms;
 }.data-\[range-end\=true\]\:hover\:bg-brandPrimary:hover[data-range-end="true"] {
   --tw-bg-opacity: 1;
-  background-color: rgb(58 58 153 / var(--tw-bg-opacity, 1));
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-bg-opacity, 1));
 }.data-\[range-middle\=true\]\:hover\:bg-brandPrimary\/10:hover[data-range-middle="true"] {
-  background-color: rgb(58 58 153 / 0.1);
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.1);
 }.data-\[range-start\=true\]\:hover\:bg-brandPrimary:hover[data-range-start="true"] {
   --tw-bg-opacity: 1;
-  background-color: rgb(58 58 153 / var(--tw-bg-opacity, 1));
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-bg-opacity, 1));
 }.data-\[selected-single\=true\]\:hover\:bg-brandPrimary:hover[data-selected-single="true"] {
   --tw-bg-opacity: 1;
-  background-color: rgb(58 58 153 / var(--tw-bg-opacity, 1));
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-bg-opacity, 1));
 }.data-\[state\=inactive\]\:hover\:bg-muted\/70:hover[data-state="inactive"] {
   background-color: hsl(var(--muted) / 0.7);
 }.data-\[state\=open\]\:hover\:bg-sidebar-accent:hover[data-state="open"] {
@@ -5351,7 +5351,7 @@ video {
   --tw-ring-shadow: var(--tw-ring-inset) 0 0 0 calc(3px + var(--tw-ring-offset-width)) var(--tw-ring-color);
   box-shadow: var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow, 0 0 #0000);
 }.group\/day[data-focused="true"] .group-data-\[focused\=true\]\/day\:ring-brandPrimary\/30 {
-  --tw-ring-color: rgb(58 58 153 / 0.3);
+  --tw-ring-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.3);
 }.group[data-collapsible="offcanvas"] .group-data-\[collapsible\=offcanvas\]\:after\:left-full::after {
   content: var(--tw-content);
   left: 100%;
@@ -6254,7 +6254,7 @@ video {
   --tw-ring-shadow: var(--tw-ring-inset) 0 0 0 calc(1px + var(--tw-ring-offset-width)) var(--tw-ring-color);
   box-shadow: var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow, 0 0 #0000);
 }.\[\&\:not\(\[data-selected\=true\]\)\]\:ring-brandPrimary\/40:not([data-selected=true]) {
-  --tw-ring-color: rgb(58 58 153 / 0.4);
+  --tw-ring-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.4);
 }.\[\&\>\[role\=checkbox\]\]\:translate-y-\[2px\]>[role=checkbox] {
   --tw-translate-y: 2px;
   transform: translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y));
@@ -9245,7 +9245,7 @@ video {
   border-color: hsl(var(--border) / 0.6) !important;
 }.\!border-brandPrimary{
   --tw-border-opacity: 1 !important;
-  border-color: rgb(58 58 153 / var(--tw-border-opacity, 1)) !important;
+  border-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-border-opacity, 1)) !important;
 }.\!border-destructive{
   border-color: hsl(var(--destructive)) !important;
 }.border-\[\#0EA473\]{
@@ -9419,11 +9419,11 @@ video {
   border-color: hsl(var(--border) / 0.8);
 }.border-brandPrimary{
   --tw-border-opacity: 1;
-  border-color: rgb(58 58 153 / var(--tw-border-opacity, 1));
+  border-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-border-opacity, 1));
 }.border-brandPrimary\/25{
-  border-color: rgb(58 58 153 / 0.25);
+  border-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.25);
 }.border-brandPrimary\/40{
-  border-color: rgb(58 58 153 / 0.4);
+  border-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.4);
 }.border-destructive{
   border-color: hsl(var(--destructive));
 }.border-destructive\/20{
@@ -9879,15 +9879,15 @@ video {
   background-color: hsl(var(--border));
 }.bg-brandPrimary{
   --tw-bg-opacity: 1;
-  background-color: rgb(58 58 153 / var(--tw-bg-opacity, 1));
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-bg-opacity, 1));
 }.bg-brandPrimary\/10{
-  background-color: rgb(58 58 153 / 0.1);
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.1);
 }.bg-brandPrimary\/15{
-  background-color: rgb(58 58 153 / 0.15);
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.15);
 }.bg-brandPrimary\/5{
-  background-color: rgb(58 58 153 / 0.05);
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.05);
 }.bg-brandPrimary\/\[0\.04\]{
-  background-color: rgb(58 58 153 / 0.04);
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.04);
 }.bg-card{
   background-color: hsl(var(--card));
 }.bg-card\/95{
@@ -10630,7 +10630,7 @@ video {
   color: rgb(225 59 59 / var(--tw-text-opacity, 1)) !important;
 }.\!text-brandPrimary{
   --tw-text-opacity: 1 !important;
-  color: rgb(58 58 153 / var(--tw-text-opacity, 1)) !important;
+  color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-text-opacity, 1)) !important;
 }.\!text-foreground{
   color: hsl(var(--foreground)) !important;
 }.\!text-muted-foreground{
@@ -10917,7 +10917,7 @@ video {
   color: rgb(30 58 138 / var(--tw-text-opacity, 1));
 }.text-brandPrimary{
   --tw-text-opacity: 1;
-  color: rgb(58 58 153 / var(--tw-text-opacity, 1));
+  color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-text-opacity, 1));
 }.text-card-foreground{
   color: hsl(var(--card-foreground));
 }.text-color-primary-text{
@@ -11298,7 +11298,7 @@ video {
   --tw-ring-color: hsl(var(--border) / 0.5);
 }.ring-brandPrimary{
   --tw-ring-opacity: 1;
-  --tw-ring-color: rgb(58 58 153 / var(--tw-ring-opacity, 1));
+  --tw-ring-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-ring-opacity, 1));
 }.ring-foreground\/30{
   --tw-ring-color: hsl(var(--foreground) / 0.3);
 }.ring-indigo-950\/10{
@@ -11535,11 +11535,11 @@ video {
   border-color: hsl(var(--border) / 0.8);
 }.hover\:border-brandPrimary:hover{
   --tw-border-opacity: 1;
-  border-color: rgb(58 58 153 / var(--tw-border-opacity, 1));
+  border-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-border-opacity, 1));
 }.hover\:border-brandPrimary\/40:hover{
-  border-color: rgb(58 58 153 / 0.4);
+  border-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.4);
 }.hover\:border-brandPrimary\/60:hover{
-  border-color: rgb(58 58 153 / 0.6);
+  border-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.6);
 }.hover\:border-destructive:hover{
   border-color: hsl(var(--destructive));
 }.hover\:border-gray-300:hover{
@@ -11649,21 +11649,21 @@ video {
   background-color: rgb(29 78 216 / var(--tw-bg-opacity, 1));
 }.hover\:bg-brandPrimary:hover{
   --tw-bg-opacity: 1;
-  background-color: rgb(58 58 153 / var(--tw-bg-opacity, 1));
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-bg-opacity, 1));
 }.hover\:bg-brandPrimary\/10:hover{
-  background-color: rgb(58 58 153 / 0.1);
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.1);
 }.hover\:bg-brandPrimary\/15:hover{
-  background-color: rgb(58 58 153 / 0.15);
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.15);
 }.hover\:bg-brandPrimary\/5:hover{
-  background-color: rgb(58 58 153 / 0.05);
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.05);
 }.hover\:bg-brandPrimary\/90:hover{
-  background-color: rgb(58 58 153 / 0.9);
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.9);
 }.hover\:bg-brandPrimary\/\[0\.02\]:hover{
-  background-color: rgb(58 58 153 / 0.02);
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.02);
 }.hover\:bg-brandPrimary\/\[0\.04\]:hover{
-  background-color: rgb(58 58 153 / 0.04);
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.04);
 }.hover\:bg-brandPrimary\/\[0\.08\]:hover{
-  background-color: rgb(58 58 153 / 0.08);
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.08);
 }.hover\:bg-destructive\/10:hover{
   background-color: hsl(var(--destructive) / 0.1);
 }.hover\:bg-destructive\/90:hover{
@@ -11778,9 +11778,9 @@ video {
   color: rgb(0 0 0 / var(--tw-text-opacity, 1));
 }.hover\:text-brandPrimary:hover{
   --tw-text-opacity: 1;
-  color: rgb(58 58 153 / var(--tw-text-opacity, 1));
+  color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-text-opacity, 1));
 }.hover\:text-brandPrimary\/80:hover{
-  color: rgb(58 58 153 / 0.8);
+  color: rgb(var(--ds-brand-primary, 58 58 153) / 0.8);
 }.hover\:text-destructive:hover{
   color: hsl(var(--destructive));
 }.hover\:text-destructive\/80:hover{
@@ -11875,7 +11875,7 @@ video {
   border-color: rgb(101 73 202 / var(--tw-border-opacity, 1));
 }.focus\:border-brandPrimary:focus{
   --tw-border-opacity: 1;
-  border-color: rgb(58 58 153 / var(--tw-border-opacity, 1));
+  border-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-border-opacity, 1));
 }.focus\:border-primary:focus{
   border-color: hsl(var(--primary));
 }.focus\:border-transparent:focus{
@@ -11923,9 +11923,9 @@ video {
   --tw-ring-opacity: 1;
   --tw-ring-color: rgb(59 130 246 / var(--tw-ring-opacity, 1));
 }.focus\:ring-brandPrimary\/20:focus{
-  --tw-ring-color: rgb(58 58 153 / 0.2);
+  --tw-ring-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.2);
 }.focus\:ring-brandPrimary\/30:focus{
-  --tw-ring-color: rgb(58 58 153 / 0.3);
+  --tw-ring-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.3);
 }.focus\:ring-primary:focus{
   --tw-ring-color: hsl(var(--primary));
 }.focus\:ring-ring:focus{
@@ -11936,14 +11936,14 @@ video {
   --tw-ring-offset-width: 2px;
 }.focus\:hover\:bg-brandPrimary:hover:focus{
   --tw-bg-opacity: 1;
-  background-color: rgb(58 58 153 / var(--tw-bg-opacity, 1));
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-bg-opacity, 1));
 }.focus-visible\:z-\[11\]:focus-visible{
   z-index: 11;
 }.focus-visible\:border-0:focus-visible{
   border-width: 0px;
 }.focus-visible\:\!border-brandPrimary:focus-visible{
   --tw-border-opacity: 1 !important;
-  border-color: rgb(58 58 153 / var(--tw-border-opacity, 1)) !important;
+  border-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-border-opacity, 1)) !important;
 }.focus-visible\:border-\[\#6549CA\]:focus-visible{
   --tw-border-opacity: 1;
   border-color: rgb(101 73 202 / var(--tw-border-opacity, 1));
@@ -11951,7 +11951,7 @@ video {
   border-color: hsl(var(--border));
 }.focus-visible\:border-brandPrimary:focus-visible{
   --tw-border-opacity: 1;
-  border-color: rgb(58 58 153 / var(--tw-border-opacity, 1));
+  border-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-border-opacity, 1));
 }.focus-visible\:border-destructive:focus-visible{
   border-color: hsl(var(--destructive));
 }.focus-visible\:border-red-500:focus-visible{
@@ -11984,17 +11984,17 @@ video {
   --tw-ring-shadow: var(--tw-ring-inset) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color);
   box-shadow: var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow, 0 0 #0000);
 }.focus-visible\:\!ring-brandPrimary\/20:focus-visible{
-  --tw-ring-color: rgb(58 58 153 / 0.2) !important;
+  --tw-ring-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.2) !important;
 }.focus-visible\:\!ring-destructive\/20:focus-visible{
   --tw-ring-color: hsl(var(--destructive) / 0.2) !important;
 }.focus-visible\:ring-\[\#6549CA\]\/20:focus-visible{
   --tw-ring-color: rgb(101 73 202 / 0.2);
 }.focus-visible\:ring-brandPrimary\/20:focus-visible{
-  --tw-ring-color: rgb(58 58 153 / 0.2);
+  --tw-ring-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.2);
 }.focus-visible\:ring-brandPrimary\/30:focus-visible{
-  --tw-ring-color: rgb(58 58 153 / 0.3);
+  --tw-ring-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.3);
 }.focus-visible\:ring-brandPrimary\/35:focus-visible{
-  --tw-ring-color: rgb(58 58 153 / 0.35);
+  --tw-ring-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.35);
 }.focus-visible\:ring-destructive\/20:focus-visible{
   --tw-ring-color: hsl(var(--destructive) / 0.2);
 }.focus-visible\:ring-indigo-500\/30:focus-visible{
@@ -12030,7 +12030,7 @@ video {
 }.active\:cursor-grabbing:active{
   cursor: grabbing;
 }.active\:bg-brandPrimary\/80:active{
-  background-color: rgb(58 58 153 / 0.8);
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.8);
 }.active\:bg-sidebar-accent:active{
   background-color: hsl(var(--sidebar-accent));
 }.active\:bg-transparent:active{
@@ -12073,7 +12073,7 @@ video {
   --tw-scale-y: 1.05;
   transform: translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y));
 }.group:hover .group-hover\:bg-brandPrimary\/15{
-  background-color: rgb(58 58 153 / 0.15);
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.15);
 }.group:hover .group-hover\:bg-opacity-50{
   --tw-bg-opacity: 0.5;
 }.group\/menu-item:hover .group-hover\/menu-item\:opacity-100{
@@ -12151,20 +12151,20 @@ video {
   border-color: rgb(255 255 255 / var(--tw-border-opacity, 1));
 }.data-\[state\=open\]\:border-brandPrimary[data-state="open"]{
   --tw-border-opacity: 1;
-  border-color: rgb(58 58 153 / var(--tw-border-opacity, 1));
+  border-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-border-opacity, 1));
 }.data-\[active\=true\]\:bg-sidebar-accent[data-active="true"]{
   background-color: hsl(var(--sidebar-accent));
 }.data-\[range-end\=true\]\:bg-brandPrimary[data-range-end="true"]{
   --tw-bg-opacity: 1;
-  background-color: rgb(58 58 153 / var(--tw-bg-opacity, 1));
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-bg-opacity, 1));
 }.data-\[range-middle\=true\]\:bg-transparent[data-range-middle="true"]{
   background-color: transparent;
 }.data-\[range-start\=true\]\:bg-brandPrimary[data-range-start="true"]{
   --tw-bg-opacity: 1;
-  background-color: rgb(58 58 153 / var(--tw-bg-opacity, 1));
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-bg-opacity, 1));
 }.data-\[selected-single\=true\]\:bg-brandPrimary[data-selected-single="true"]{
   --tw-bg-opacity: 1;
-  background-color: rgb(58 58 153 / var(--tw-bg-opacity, 1));
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-bg-opacity, 1));
 }.data-\[selected\=true\]\:bg-accent[data-selected="true"]{
   background-color: hsl(var(--accent));
 }.data-\[state\=active\]\:bg-background[data-state="active"]{
@@ -12175,13 +12175,13 @@ video {
   background-color: transparent;
 }.data-\[state\=checked\]\:bg-brandPrimary[data-state="checked"]{
   --tw-bg-opacity: 1;
-  background-color: rgb(58 58 153 / var(--tw-bg-opacity, 1));
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-bg-opacity, 1));
 }.data-\[state\=checked\]\:bg-primary[data-state="checked"]{
   background-color: hsl(var(--primary));
 }.data-\[state\=open\]\:bg-accent[data-state="open"]{
   background-color: hsl(var(--accent));
 }.data-\[state\=open\]\:bg-brandPrimary\/\[0\.08\][data-state="open"]{
-  background-color: rgb(58 58 153 / 0.08);
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.08);
 }.data-\[state\=open\]\:bg-secondary[data-state="open"]{
   background-color: hsl(var(--secondary));
 }.data-\[state\=selected\]\:bg-muted[data-state="selected"]{
@@ -12264,7 +12264,7 @@ video {
   --tw-ring-shadow: var(--tw-ring-inset) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color);
   box-shadow: var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow, 0 0 #0000);
 }.data-\[state\=open\]\:ring-brandPrimary\/20[data-state="open"]{
-  --tw-ring-color: rgb(58 58 153 / 0.2);
+  --tw-ring-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.2);
 }.data-\[state\=closed\]\:duration-300[data-state="closed"]{
   transition-duration: 300ms;
 }.data-\[state\=open\]\:duration-500[data-state="open"]{
@@ -12339,15 +12339,15 @@ video {
   animation-duration: 500ms;
 }.data-\[range-end\=true\]\:hover\:bg-brandPrimary:hover[data-range-end="true"]{
   --tw-bg-opacity: 1;
-  background-color: rgb(58 58 153 / var(--tw-bg-opacity, 1));
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-bg-opacity, 1));
 }.data-\[range-middle\=true\]\:hover\:bg-brandPrimary\/10:hover[data-range-middle="true"]{
-  background-color: rgb(58 58 153 / 0.1);
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.1);
 }.data-\[range-start\=true\]\:hover\:bg-brandPrimary:hover[data-range-start="true"]{
   --tw-bg-opacity: 1;
-  background-color: rgb(58 58 153 / var(--tw-bg-opacity, 1));
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-bg-opacity, 1));
 }.data-\[selected-single\=true\]\:hover\:bg-brandPrimary:hover[data-selected-single="true"]{
   --tw-bg-opacity: 1;
-  background-color: rgb(58 58 153 / var(--tw-bg-opacity, 1));
+  background-color: rgb(var(--ds-brand-primary, 58 58 153) / var(--tw-bg-opacity, 1));
 }.data-\[state\=inactive\]\:hover\:bg-muted\/70:hover[data-state="inactive"]{
   background-color: hsl(var(--muted) / 0.7);
 }.data-\[state\=open\]\:hover\:bg-sidebar-accent:hover[data-state="open"]{
@@ -12425,7 +12425,7 @@ video {
   --tw-ring-shadow: var(--tw-ring-inset) 0 0 0 calc(3px + var(--tw-ring-offset-width)) var(--tw-ring-color);
   box-shadow: var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow, 0 0 #0000);
 }.group\/day[data-focused="true"] .group-data-\[focused\=true\]\/day\:ring-brandPrimary\/30{
-  --tw-ring-color: rgb(58 58 153 / 0.3);
+  --tw-ring-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.3);
 }.group[data-collapsible="offcanvas"] .group-data-\[collapsible\=offcanvas\]\:after\:left-full::after{
   content: var(--tw-content);
   left: 100%;
@@ -12984,7 +12984,7 @@ video {
   --tw-ring-shadow: var(--tw-ring-inset) 0 0 0 calc(1px + var(--tw-ring-offset-width)) var(--tw-ring-color);
   box-shadow: var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow, 0 0 #0000);
 }.\[\&\:not\(\[data-selected\=true\]\)\]\:ring-brandPrimary\/40:not([data-selected=true]){
-  --tw-ring-color: rgb(58 58 153 / 0.4);
+  --tw-ring-color: rgb(var(--ds-brand-primary, 58 58 153) / 0.4);
 }.\[\&\>\[role\=checkbox\]\]\:translate-y-\[2px\]>[role=checkbox]{
   --tw-translate-y: 2px;
   transform: translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y));

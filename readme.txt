@@ -4,11 +4,11 @@ Tags:  crm, marketing automation, email campaigns, booking, pipelines
 Requires at least: 5.8
 Tested up to: 7.0
 Requires PHP: 7.4
-Stable tag: 1.1.1
+Stable tag: 1.1.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-WordPress-native CRM, deals & pipelines, email/SMS campaigns, WhatsApp messaging, booking, helpdesk, tasks, SMTP, and automations — one plugin.
+WordPress-native CRM, deals & pipelines, email/SMS/WhatsApp campaigns, booking, helpdesk, tasks, SMTP, and automations — one plugin.
 
 == Description ==
 
@@ -26,11 +26,11 @@ A complete contact database. Unlimited records, unlimited custom fields. Tag-bas
 **2. Deals & Pipelines — sales pipeline management**
 Drag-and-drop kanban pipelines with multiple stages, weighted forecasting, win/loss reasons, and per-deal custom fields. Run separate pipelines for sales, partnerships, renewals, or onboarding. Every deal carries the full contact, activity, and email thread with it. Stage transitions can fire automations (move to "Closed Won" → send invoice + assign onboarding task + tag in CRM).
 
-**3. Campaigns — email and SMS broadcasts and sequences**
+**3. Campaigns — email, SMS, and WhatsApp broadcasts and sequences**
 A drag-and-drop email builder with responsive blocks, reusable templates, A/B testing, and merge tags for any custom field. Broadcast to lists, tags, or rule-based segments.
 * **Email sequences (drip campaigns)** — multi-step nurture flows with time delays, conditional branches based on opens/clicks/replies, and goal-based exit conditions.
 * **SMS campaigns** — broadcast and triggered SMS via Twilio. Shares the same composer, audience, and merge-tag system as email.
-* **WhatsApp messaging** — two-way individual conversations via Meta WhatsApp Business API. Send and receive messages from the unified inbox, trigger WhatsApp messages from automations, and keep the full thread on the contact record. Inbound replies route to the inbox automatically.
+* **WhatsApp campaigns** — send Meta-approved WhatsApp templates and trigger conversations from the same builder. Inbound replies route to the unified inbox.
 * Per-link tracking with automation triggers, bounce handling with soft/hard classification, and full delivery logs.
 
 **4. Booking — self-service appointment scheduling**
@@ -144,7 +144,7 @@ You'll have a working CRM + email engine + booking page in under 10 minutes.
 
 == Frequently Asked Questions ==
 
-= Is DoubleScale really an all-in-one replacement for CRM + deals/pipelines + email/SMS campaigns + WhatsApp messaging + booking + tasks + SMTP + helpdesk + analytics + team management? =
+= Is DoubleScale really an all-in-one replacement for CRM + deals/pipelines + email/SMS/WhatsApp campaigns + booking + tasks + SMTP + helpdesk + analytics + team management? =
 
 Yes — that's exactly the design. Each module is built to feel like a dedicated product, but they share a single contact record, a single activity timeline, a single automation engine, a single reporting layer, and a single user model. You can install DoubleScale and turn off your CRM, Pipedrive/HubSpot, Mailchimp, Twilio dashboard, Calendly, SMTP plugin, helpdesk, and reporting tool on the same day.
 
@@ -166,7 +166,7 @@ Yes — natively. Orders, customers, abandoned carts, and product purchases flow
 
 = Can I send SMS or WhatsApp? =
 
-Yes. SMS campaigns via Twilio and two-way WhatsApp messaging via Meta WhatsApp Business API are available in Pro packages. SMS shares the same audience, composer, and merge-tag system as email. WhatsApp supports individual conversations from the inbox and automated messages from the workflow builder.
+Yes. SMS via Twilio and WhatsApp Business are available in Pro packages. Both share the same audience, composer, and merge-tag system as email.
 
 = How does the booking module compare to Calendly? =
 
@@ -201,6 +201,16 @@ Yes. Multiple users can work simultaneously, with role-based access, ownership-a
 Documentation and setup guides: [doublescale.io](https://doublescale.io). Community support via WordPress.org. Pro tiers include email and priority support.
 
 == Changelog ==
+= 1.1.2 = 11 Jun 2026
+- Add Booking Manager and Booking Agent roles with scoped permissions for dedicated booking staff
+- Extend team management UI with booking role assignment and module-aware gating
+- Improve user role system to support multiple concurrent roles with merged capabilities
+- Scope booking settings access to users with booking management or CRM manager capabilities
+- Allow Sales Manager and Sales Rep roles access to the dashboard
+- Update brand color system to support white-label CSS variable overrides
+- Fix white-label addon plugin file path resolution
+- Remove Zapier and AI Assistant addons from store (not yet available)
+
 = 1.1.1 = 10 Jun 2026
 - Add Forms module to free plugin with 4 integrations: Contact Form 7, WPForms, Fluent Forms, and Quill Forms
 - Add form type selector showing all 15 integrations with Pro badges and install-status hints
@@ -246,12 +256,12 @@ Documentation and setup guides: [doublescale.io](https://doublescale.io). Commun
 * All-in-one launch — nine first-class modules in one plugin:
   * CRM with full activity timeline (emails, SMS, WhatsApp, deals, bookings, pageviews, form submits, automations — one chronological view)
   * Deals & pipelines (drag-and-drop kanban, weighted forecasting, multi-pipeline)
-  * Email and SMS campaigns, two-way WhatsApp messaging
+  * Email, SMS, and WhatsApp campaigns
   * Email sequences (drip campaigns) with delays, conditional branches, and goal-based exits
   * Booking (calendars, availability, embeddable pages)
   * Tasks (team task management linked to contacts and deals)
   * SMTP routing with 20+ providers and automatic failover
-  * Unified inbox for email, SMS, and WhatsApp conversations
+  * Unified inbox for email, SMS, and WhatsApp
   * Analytics, reports, and dashboards
 * Visual automation engine with 11+ trigger types — including WhatsApp received, SMS received, deal stage changed, lead score crossed, link clicked — connecting every module
 * 50+ integrations across WooCommerce, EDD, SureCart, LMS plugins (LearnDash, Tutor LMS, LifterLMS, LearnPress), membership plugins (MemberPress, Paid Memberships Pro), 15 form builders, 20+ SMTP providers, Twilio, Meta WhatsApp, Presto Player, Slack, HubSpot, Pipedrive, ActiveCampaign, GoHighLevel, and more
