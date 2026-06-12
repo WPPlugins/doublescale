@@ -90,10 +90,72 @@ function doublescale_is_phantom_module_toggle_slug( string $slug ): bool {
 }
 
 /**
+ * Whether the Sales documents feature set (proposals + invoices) is released.
+ *
+ * TEMPORARY GATE — proposals/invoices are still in development on the `sales`
+ * branch and their DB schema may change. On this branch the Sales module ships
+ * only as the parent toggle for the pipeline child: no document REST routes,
+ * no document migrations, no Proposals/Invoices menus or pages.
+ *
+ * Remove this gate (revert the commit that introduced it) when the documents
+ * feature is finished and merged from the `sales` branch. The `sales` branch
+ * can flip it early via the filter:
+ * `add_filter( 'doublescale_sales_documents_ready', '__return_true' );`
+ *
+ * @return bool
+ */
+function doublescale_sales_documents_ready(): bool {
+	return (bool) apply_filters( 'doublescale_sales_documents_ready', false );
+}
+
+/**
+ * Child module slug => parent module slug.
+ *
+ * A child is a sub-feature with its own toggle nested inside the parent's:
+ * its effective state is `parent active AND own stored intent`, and the
+ * intent DEFAULTS TO ON when the key is absent (the child follows the parent
+ * until the user opts out). The pipeline (`deals`, Pro) is a child of the
+ * free Sales module.
+ *
+ * @return array<string, string>
+ */
+function doublescale_child_module_parent_map(): array {
+	$map = array(
+		'deals' => 'sales',
+	);
+
+	/**
+	 * @param array<string, string> $map Child slug => parent slug.
+	 */
+	return (array) apply_filters( 'doublescale_child_module_parent_map', $map );
+}
+
+/**
+ * Stored intent for a module slug: the raw option flag, falling back to the
+ * slug's default when no key exists (children default on, other toggleables
+ * default off). This deliberately ignores the parent gate — the settings UI
+ * shows the child's remembered position even while the parent is off.
+ *
+ * @param string               $slug       Module slug.
+ * @param array<string, mixed> $stored     Normalized `doublescale_enabled_modules` array.
+ * @param bool                 $toggleable Whether the slug is user-toggleable.
+ */
+function doublescale_module_setting_enabled( string $slug, array $stored, bool $toggleable ): bool {
+	if ( array_key_exists( $slug, $stored ) ) {
+		return (bool) $stored[ $slug ];
+	}
+	if ( ! $toggleable ) {
+		return true;
+	}
+
+	return array_key_exists( $slug, doublescale_child_module_parent_map() );
+}
+
+/**
  * Label + description for REST / admin config when the Pro module class is not loaded.
  *
  * @param string $slug Module slug.
- * @return array{label: string, description: string}|null
+ * @return array{label: string, description: string, dependencies?: array<int, string>}|null
  */
 function doublescale_phantom_module_admin_meta( string $slug ): ?array {
 	switch ( $slug ) {
@@ -104,8 +166,11 @@ function doublescale_phantom_module_admin_meta( string $slug ): ?array {
 			);
 		case 'deals':
 			return array(
-				'label'       => __( 'Pipelines & Deals', 'doublescale' ),
-				'description' => __( 'Manage sales pipelines, deal stages, and track deal progress.', 'doublescale' ),
+				'label'        => __( 'Pipelines & Deals', 'doublescale' ),
+				'description'  => __( 'Manage sales pipelines, deal stages, and track deal progress.', 'doublescale' ),
+				// Mirrors the real Pro module's dependencies() so the pre-Pro
+				// upsell row nests under Sales identically in the settings UI.
+				'dependencies' => array( 'contacts', 'sales' ),
 			);
 		case 'inbox':
 			return array(
@@ -133,12 +198,23 @@ function doublescale_phantom_module_admin_meta( string $slug ): ?array {
 }
 
 /**
- * Whether a phantom slug is enabled (same option semantics as {@see AbstractModule::is_enabled()}).
+ * Whether a phantom slug is enabled (same option semantics as {@see AbstractModule::is_enabled()},
+ * with child slugs additionally gated on their parent and defaulting to the
+ * parent's state — mirrors the real Pro module's derived `is_enabled()`).
  *
  * @param string               $slug   Module slug.
  * @param array<string, mixed> $stored Normalized `doublescale_enabled_modules` array.
  */
 function doublescale_phantom_module_is_enabled( string $slug, array $stored ): bool {
+	$parents = doublescale_child_module_parent_map();
+
+	if ( isset( $parents[ $slug ] ) ) {
+		$intent = ! array_key_exists( $slug, $stored ) || (bool) $stored[ $slug ];
+		$intent = (bool) apply_filters( 'doublescale_module_enabled_' . $slug, $intent );
+
+		return $intent && doublescale_is_module_active( $parents[ $slug ] );
+	}
+
 	$default = array_key_exists( $slug, $stored ) && (bool) $stored[ $slug ];
 
 	return (bool) apply_filters( 'doublescale_module_enabled_' . $slug, $default );
@@ -166,14 +242,17 @@ function doublescale_build_modules_list_payload( array $all ): array {
 		$enabled = $module->is_enabled();
 
 		$result[] = array(
-			'slug'          => $slug,
-			'label'         => $module->label(),
-			'description'   => $module->description(),
-			'enabled'       => $enabled,
-			'active'        => $enabled,
-			'is_toggleable' => $module->is_toggleable(),
-			'is_explicit'   => array_key_exists( $slug, $stored ),
-			'dependencies'  => array_values( $deps ),
+			'slug'            => $slug,
+			'label'           => $module->label(),
+			'description'     => $module->description(),
+			'enabled'         => $enabled,
+			'active'          => $enabled,
+			// Stored intent without the parent gate — a child toggle keeps its
+			// remembered position in the settings UI while its parent is off.
+			'setting_enabled' => doublescale_module_setting_enabled( $slug, $stored, $module->is_toggleable() ),
+			'is_toggleable'   => $module->is_toggleable(),
+			'is_explicit'     => array_key_exists( $slug, $stored ),
+			'dependencies'    => array_values( $deps ),
 		);
 	}
 
@@ -187,14 +266,15 @@ function doublescale_build_modules_list_payload( array $all ): array {
 		}
 		$enabled  = doublescale_phantom_module_is_enabled( $slug, $stored );
 		$result[] = array(
-			'slug'          => $slug,
-			'label'         => $meta['label'],
-			'description'   => $meta['description'],
-			'enabled'       => $enabled,
-			'active'        => $enabled,
-			'is_toggleable' => true,
-			'is_explicit'   => array_key_exists( $slug, $stored ),
-			'dependencies'  => array(),
+			'slug'            => $slug,
+			'label'           => $meta['label'],
+			'description'     => $meta['description'],
+			'enabled'         => $enabled,
+			'active'          => $enabled,
+			'setting_enabled' => doublescale_module_setting_enabled( $slug, $stored, true ),
+			'is_toggleable'   => true,
+			'is_explicit'     => array_key_exists( $slug, $stored ),
+			'dependencies'    => isset( $meta['dependencies'] ) ? (array) $meta['dependencies'] : array(),
 		);
 	}
 

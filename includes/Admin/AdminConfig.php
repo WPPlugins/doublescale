@@ -84,6 +84,12 @@ final class AdminConfig {
 			}
 		}
 
+		if ( class_exists( \DoubleScale\Modules\Sales\Capabilities::class ) ) {
+			foreach ( \DoubleScale\Modules\Sales\Capabilities::get_sales_capability_slugs() as $sales_cap ) {
+				$user_capabilities[ $sales_cap ] = current_user_can( $sales_cap );
+			}
+		}
+
 		$current_wp_user = wp_get_current_user();
 		$current_user    = array(
 			'id'           => $current_wp_user->ID,
@@ -121,9 +127,9 @@ final class AdminConfig {
 				/** Base URL for DoubleScale Pro plugin assets (optional; empty when Pro is not active). */
 				'proPluginDirUrl'     => defined( 'DOUBLESCALE_PRO_PLUGIN_URL' ) ? DOUBLESCALE_PRO_PLUGIN_URL : '',
 				'siteUrl'             => site_url(),
-			'forms'               => class_exists( '\DoubleScale\Modules\Forms\Services\FormsManager' )
-				? \DoubleScale\Modules\Forms\Services\FormsManager::instance()->get_options()
-				: array(),
+				'forms'               => class_exists( '\DoubleScale\Modules\Forms\Services\FormsManager' )
+					? \DoubleScale\Modules\Forms\Services\FormsManager::instance()->get_options()
+					: array(),
 				'filtersGroups'       => FiltersManager::instance()->get_groups(),
 				'customFieldsTypes'   => class_exists( \DoubleScale\Pro\Modules\CustomFields\CustomFieldsManager::class ) ? \DoubleScale\Pro\Modules\CustomFields\CustomFieldsManager::instance()->get_options() : array(),
 				'contactFieldsGroups' => Utils::get_contact_fields(),
@@ -159,6 +165,8 @@ final class AdminConfig {
 				'aiConfigured'        => self::is_ai_configured(),
 				'aiAssistantEnabled'  => self::is_ai_assistant_enabled(),
 				'modules'             => self::get_modules_config(),
+				/** Temporary release gate for Sales proposals/invoices — see doublescale_sales_documents_ready(). */
+				'salesDocumentsReady' => doublescale_sales_documents_ready(),
 			)
 		);
 
@@ -279,30 +287,13 @@ final class AdminConfig {
 	 * @return array Pro plugin data including installation and activation status
 	 */
 	private static function get_pro_plugin_data() {
-		if ( ! function_exists( 'is_plugin_active' ) || ! function_exists( 'get_plugin_data' ) ) {
-			require_once ABSPATH . 'wp-admin/includes/plugin.php';
+		if ( function_exists( 'doublescale_get_pro_plugin_status' ) ) {
+			return doublescale_get_pro_plugin_status();
 		}
-
-		// base dir of plugins (with trailing slash) instead of WP_PLUGIN_DIR.
-		$plugins_dir = trailingslashit( dirname( dirname( \DOUBLESCALE_PLUGIN_FILE ) ) );
-		$candidates  = array(
-			'doublescale-pro/doublescale-pro.php',
-		);
-		$exists      = false;
-		foreach ( $candidates as $rel ) {
-			if ( is_file( $plugins_dir . $rel ) ) {
-				$exists = true;
-				break;
-			}
-		}
-
-		$is_active = function_exists( 'doublescale_is_pro_addon_active' )
-			? doublescale_is_pro_addon_active()
-			: ( function_exists( 'is_plugin_active' ) && is_plugin_active( $candidates[0] ) );
 
 		return array(
-			'is_installed' => $exists,
-			'is_active'    => $is_active,
+			'is_installed' => false,
+			'is_active'    => false,
 		);
 	}
 
