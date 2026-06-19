@@ -1,9 +1,9 @@
 <?php return array(
     'root' => array(
         'name' => 'doublescale/doublescale',
-        'pretty_version' => 'trunk',
-        'version' => 'dev-trunk',
-        'reference' => null,
+        'pretty_version' => 'dev-main',
+        'version' => 'dev-main',
+        'reference' => '92857cdd4499dd735caf96aaa600db7450174244',
         'type' => 'wordpress-plugin',
         'install_path' => __DIR__ . '/../../',
         'aliases' => array(),
@@ -20,9 +20,9 @@
             'dev_requirement' => false,
         ),
         'doublescale/doublescale' => array(
-            'pretty_version' => 'trunk',
-            'version' => 'dev-trunk',
-            'reference' => null,
+            'pretty_version' => 'dev-main',
+            'version' => 'dev-main',
+            'reference' => '92857cdd4499dd735caf96aaa600db7450174244',
             'type' => 'wordpress-plugin',
             'install_path' => __DIR__ . '/../../',
             'aliases' => array(),
