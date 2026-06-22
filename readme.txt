@@ -4,7 +4,7 @@ Tags:  crm, marketing automation, email campaigns, booking, pipelines
 Requires at least: 5.8
 Tested up to: 7.0
 Requires PHP: 7.4
-Stable tag: 1.2.4
+Stable tag: 1.2.5
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -240,6 +240,17 @@ Yes. Multiple users can work simultaneously, with role-based access, ownership-a
 Documentation and setup guides: [doublescale.io](https://doublescale.io). Community support via WordPress.org. Pro tiers include email and priority support.
 
 == Changelog ==
+= 1.2.5 = 23 Jun 2026
+- Fix sent email text block styling so color, font size, and font family match the email builder preview
+- Add phone number field mapping for customer import
+- Redesign support inbox with filter dialog, improved bulk actions, and refreshed styling
+- Improve booking event cards, date/time picker, and event action dialogs for mobile
+- Enhance booking email notifications with safe HTML intros and merge tag support
+- Add credit note merge tags and configurable email intro in Sales settings
+- Improve booking ShareModal layout and responsiveness for embed and share links
+- Update Card, StatusPill, and EmailNotification components for layout consistency
+- Fix automation trigger paths for messaging components
+
 = 1.2.4 = 22 Jun 2026
 - Fix email builder text block font size so the canvas matches the Font Size field (remove heading multiplier scaling)
 - Apply consistent default font sizes when switching text styles (H1, H2, H3, paragraph, small)
