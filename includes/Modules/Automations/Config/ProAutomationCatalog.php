@@ -11,6 +11,7 @@ return array(
 	'triggers' => array(
 		\DoubleScale\Pro\Modules\Automations\Triggers\ContactSubscribed::class,
 		\DoubleScale\Pro\Modules\Automations\Triggers\ContactUnsubscribed::class,
+		\DoubleScale\Pro\Modules\Automations\Triggers\ContactInformationUpdated::class,
 		\DoubleScale\Pro\Modules\Automations\Triggers\Deal\DealOwnerChange::class,
 		\DoubleScale\Pro\Modules\Automations\Triggers\Deal\DealStageChange::class,
 		\DoubleScale\Pro\Modules\Automations\Triggers\Deal\DealStatusChange::class,
@@ -121,6 +122,8 @@ return array(
 		\DoubleScale\Pro\Modules\Automations\Triggers\Sales\InvoicePaid::class,
 		\DoubleScale\Pro\Modules\Automations\Triggers\Sales\ContractSent::class,
 		\DoubleScale\Pro\Modules\Automations\Triggers\Sales\ContractSigned::class,
+		\DoubleScale\Pro\Modules\Automations\Triggers\Sales\CreditNoteSent::class,
+		\DoubleScale\Pro\Modules\Automations\Triggers\Sales\CreditNoteApplied::class,
 	),
 	'actions'  => array(
 		\DoubleScale\Pro\Modules\Automations\Actions\Crm\Slack\SendToChannel::class,

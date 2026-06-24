@@ -4,7 +4,7 @@ Tags:  crm, marketing automation, email campaigns, booking, pipelines
 Requires at least: 5.8
 Tested up to: 7.0
 Requires PHP: 7.4
-Stable tag: 1.2.5
+Stable tag: 1.2.6
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -240,6 +240,25 @@ Yes. Multiple users can work simultaneously, with role-based access, ownership-a
 Documentation and setup guides: [doublescale.io](https://doublescale.io). Community support via WordPress.org. Pro tiers include email and priority support.
 
 == Changelog ==
+= 1.2.6 = 24 Jun 2026
+- Add PayPal payment gateway support for online invoice payments
+- Improve Outlook SMTP connections with Microsoft Graph for inbound email retrieval
+- Add email attachment handling and display in contact email activity
+- Allow editing logged email activity from the contact timeline
+- Improve phone number handling across contact management and import
+- Revamp customer support portal ticket list and detail views
+- Add ticket detail modal to the admin support inbox with CC recipient improvements
+- Add contacts list column visibility preferences
+- Add automation workflow duplication and step duplicate actions (Pro)
+- Add automation workflow import and export (Pro)
+- Add Contact Information Updated trigger and Update Contact Fields automation action
+- Add User Billing Phone merge tag and new invoice/proposal/credit note notification merge tags
+- Add credit note triggers and rules to sales automations
+- Improve custom field validation and normalization
+- Update GDPR messaging and customer notifications in abandoned cart settings
+- Improve dashboard redirects and module-aware navigation for user roles
+- Add ScrollableMenuList for long dropdown menus across the admin UI
+
 = 1.2.5 = 23 Jun 2026
 - Fix sent email text block styling so color, font size, and font family match the email builder preview
 - Add phone number field mapping for customer import
