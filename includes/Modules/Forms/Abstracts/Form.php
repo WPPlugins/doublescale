@@ -72,6 +72,13 @@ abstract class Form {
 	public $is_pro = false;
 
 	/**
+	 * Platform category: wordpress plugin or external saas form builder.
+	 *
+	 * @var string
+	 */
+	public $platform = 'wordpress';
+
+	/**
 	 * Load Hooks
 	 *
 	 * @since 1.0.0
@@ -526,6 +533,7 @@ abstract class Form {
 	 * @return void
 	 */
 	public function process_automations( $args ) {
+		
 		try {
 			$this->submission = $args;
 

@@ -138,14 +138,26 @@ final class ActivityManager {
 			}
 		}
 
+		if ( $entity_type === \DoubleScale\Modules\Activities\Models\ActivityAssociationModel::ENTITY_TYPE_TASK ) {
+			if ( ! $this->can_access_task( $entity_id ) ) {
+				return null;
+			}
+		}
+
+		$note_data = array(
+			'title'   => sanitize_text_field( $title ),
+			'content' => wp_kses_post( $content ),
+		);
+
+		if ( ! empty( $data['meta'] ) && is_array( $data['meta'] ) ) {
+			$note_data = array_merge( $note_data, $data['meta'] );
+		}
+
 		$activity = ActivityModel::create(
 			array(
 				'contact_id'    => $contact_id,
 				'activity_type' => 'note',
-				'data'          => array(
-					'title'   => sanitize_text_field( $title ),
-					'content' => wp_kses_post( $content ),
-				),
+				'data'          => $note_data,
 				'user_id'       => $user_id ?: get_current_user_id(),
 			)
 		);
@@ -423,13 +435,36 @@ final class ActivityManager {
 			}
 		}
 
-		// Exclude activities that have deal associations when no entity type is provided.
+		// Filter by task using activity_associations table.
+		if ( ! empty( $filters['entity_id'] ) && ! empty( $filters['entity_type'] ) && $filters['entity_type'] === \DoubleScale\Modules\Activities\Models\ActivityAssociationModel::ENTITY_TYPE_TASK ) {
+			if ( ! $this->can_access_task( $filters['entity_id'] ) ) {
+				return null;
+			}
+
+			if ( class_exists( '\DoubleScale\Modules\Activities\Models\ActivityAssociationModel' ) ) {
+				$query->whereHas(
+					'associations',
+					function ( $q ) use ( $filters ) {
+						$q->where( 'entity_type', $filters['entity_type'] )
+							->where( 'entity_id', $filters['entity_id'] );
+					}
+				);
+			}
+		}
+
+		// Exclude activities that have deal or task associations when no entity type is provided.
 		if ( empty( $filters['entity_type'] ) ) {
 			if ( class_exists( '\DoubleScale\Modules\Activities\Models\ActivityAssociationModel' ) ) {
 				$query->whereDoesntHave(
 					'associations',
 					function ( $q ) {
-						$q->where( 'entity_type', \DoubleScale\Modules\Activities\Models\ActivityAssociationModel::ENTITY_TYPE_DEAL );
+						$q->whereIn(
+							'entity_type',
+							array(
+								\DoubleScale\Modules\Activities\Models\ActivityAssociationModel::ENTITY_TYPE_DEAL,
+								\DoubleScale\Modules\Activities\Models\ActivityAssociationModel::ENTITY_TYPE_TASK,
+							)
+						);
 					}
 				);
 			}
@@ -499,6 +534,11 @@ final class ActivityManager {
 			return null;
 		}
 
+		// Check task permissions if activity is associated with a task.
+		if ( $activity->task_id && ! $this->can_access_task( $activity->task_id ) ) {
+			return null;
+		}
+
 		return $activity;
 	}
 
@@ -531,6 +571,11 @@ final class ActivityManager {
 
 		// Check deal permissions if activity is associated with a deal.
 		if ( $activity->deal_id && ! $this->can_access_deal( $activity->deal_id ) ) {
+			return null;
+		}
+
+		// Check task permissions if activity is associated with a task.
+		if ( $activity->task_id && ! $this->can_access_task( $activity->task_id ) ) {
 			return null;
 		}
 
@@ -634,6 +679,11 @@ final class ActivityManager {
 			return false;
 		}
 
+		// Check task permissions if activity is associated with a task.
+		if ( $activity->task_id && ! $this->can_access_task( $activity->task_id ) ) {
+			return false;
+		}
+
 		// Only allow the creator or admin to delete.
 		if ( $user_id && $activity->user_id !== $user_id && ! current_user_can( 'manage_options' ) ) {
 			return false;
@@ -701,6 +751,11 @@ final class ActivityManager {
 			return null;
 		}
 
+		// Check task permissions if activity is associated with a task.
+		if ( $activity->task_id && ! $this->can_access_task( $activity->task_id ) ) {
+			return null;
+		}
+
 		if ( empty( $content ) ) {
 			return null;
 		}
@@ -730,10 +785,20 @@ final class ActivityManager {
 	 * @return ActivityCommentModel|null
 	 */
 	public function update_comment( $comment_id, $content, $user_id = null ) {
-		$comment = ActivityCommentModel::find( $comment_id );
+		$comment = ActivityCommentModel::with( 'activity.associations' )->find( $comment_id );
 
 		if ( ! $comment ) {
 			return null;
+		}
+
+		$activity = $comment->activity;
+		if ( $activity ) {
+			if ( $activity->deal_id && ! $this->can_access_deal( $activity->deal_id ) ) {
+				return null;
+			}
+			if ( $activity->task_id && ! $this->can_access_task( $activity->task_id ) ) {
+				return null;
+			}
 		}
 
 		// Check if user can edit this comment.
@@ -760,10 +825,20 @@ final class ActivityManager {
 	 * @return bool
 	 */
 	public function delete_comment( $comment_id, $user_id = null ) {
-		$comment = ActivityCommentModel::find( $comment_id );
+		$comment = ActivityCommentModel::with( 'activity.associations' )->find( $comment_id );
 
 		if ( ! $comment ) {
 			return false;
+		}
+
+		$activity = $comment->activity;
+		if ( $activity ) {
+			if ( $activity->deal_id && ! $this->can_access_deal( $activity->deal_id ) ) {
+				return false;
+			}
+			if ( $activity->task_id && ! $this->can_access_task( $activity->task_id ) ) {
+				return false;
+			}
 		}
 
 		// Check if user can delete this comment.
@@ -889,6 +964,45 @@ final class ActivityManager {
 	 */
 	private function can_access_deal( $deal_id ) {
 		return 'ok' === $this->check_deal_access( $deal_id );
+	}
+
+	/**
+	 * Check if current user can access a task (sales reps only see their own).
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param int $task_id Task ID.
+	 *
+	 * @return string 'ok', 'not_found', or 'forbidden'.
+	 */
+	private function check_task_access( $task_id ) {
+		if ( ! class_exists( '\DoubleScale\Pro\Modules\Tasks\Models\TaskModel' ) ) {
+			return 'not_found';
+		}
+
+		$task = \DoubleScale\Pro\Modules\Tasks\Models\TaskModel::find( $task_id );
+		if ( ! $task ) {
+			return 'not_found';
+		}
+
+		if ( Permissions::is_sales_rep() && ! \DoubleScale\Pro\Modules\Tasks\Models\TaskModel::salesRepCanView( $task ) ) {
+			return 'forbidden';
+		}
+
+		return 'ok';
+	}
+
+	/**
+	 * Check if current user can access a task (boolean shortcut).
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param int $task_id Task ID.
+	 *
+	 * @return bool
+	 */
+	private function can_access_task( $task_id ) {
+		return 'ok' === $this->check_task_access( $task_id );
 	}
 
 	/**

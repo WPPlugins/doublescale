@@ -4,7 +4,7 @@ Tags:  crm, marketing automation, email campaigns, booking, pipelines
 Requires at least: 5.8
 Tested up to: 7.0
 Requires PHP: 7.4
-Stable tag: 1.2.7
+Stable tag: 1.2.8
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -240,6 +240,11 @@ Yes. Multiple users can work simultaneously, with role-based access, ownership-a
 Documentation and setup guides: [doublescale.io](https://doublescale.io). Community support via WordPress.org. Pro tiers include email and priority support.
 
 == Changelog ==
+= 1.2.8 = 07 Jul 2026
+- Add SMTP Bounce Handler tab and restore bounce webhook configuration UI
+- Improve SMTP navigation and bounce handling visibility
+- Fix mailbox SMTP settings link routing
+
 = 1.2.7 = 30 Jun 2026
 - Add sales document approval workflow with discount validation for proposals, contracts, and invoices
 - Add sales rep permissions and read-only payment handling
