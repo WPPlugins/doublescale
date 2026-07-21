@@ -4,7 +4,7 @@ Tags:  crm, marketing automation, email campaigns, booking, pipelines
 Requires at least: 5.8
 Tested up to: 7.0
 Requires PHP: 7.4
-Stable tag: 1.2.11
+Stable tag: 1.2.12
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -253,6 +253,11 @@ Yes. Multiple users can work simultaneously, with role-based access, ownership-a
 Documentation and setup guides: [doublescale.io](https://doublescale.io). Community support via WordPress.org. Pro tiers include email and priority support.
 
 == Changelog ==
+= 1.2.12 = 21 Jul 2026
+- Fix missing `is_public` column on `doublescale_terms` after upgrade or fresh install
+- Ensure Terms table schema includes `is_public` and repair it on every install when absent
+- Rename Terms public-column migration so it runs after TermsTable is created
+
 = 1.2.11 = 21 Jul 2026
 - Rename plugin title to DoubleScale | All-In-One Self-Hosted CRM Platform (HubSpot alternative)
 - Add project management features with roles, permissions, dashboard integration, and notification preferences
