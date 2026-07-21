@@ -26,6 +26,8 @@ use DoubleScale\Core\Utils\Utils;
 use DoubleScale\Core\Abstracts\RestController;
 use DoubleScale\Core\Constants\TrackingStatus;
 use DoubleScale\Core\Constants\MessageDirection;
+use DoubleScale\Core\Models\AttachmentModel;
+use DoubleScale\Core\Services\AttachmentService;
 use DoubleScale\Modules\Contacts\Models\ContactModel;
 use DoubleScale\Modules\Contacts\Models\ListModel;
 use DoubleScale\Core\Logger\Models\LogModel;
@@ -58,6 +60,21 @@ class RestContactController extends RestController {
 	 * @var string
 	 */
 	protected $rest_base = 'contacts';
+
+	/**
+	 * Polymorphic attachable_type for contact file attachments.
+	 */
+	private const CONTACT_ATTACHABLE_TYPE = 'contact';
+
+	/**
+	 * Maximum upload size per contact attachment (10 MB).
+	 */
+	private const CONTACT_ATTACHMENT_MAX_BYTES = 10485760;
+
+	/**
+	 * Maximum active attachments per contact.
+	 */
+	private const CONTACT_ATTACHMENT_MAX_COUNT = 20;
 
 	/**
 	 * Register the routes for the controller.
@@ -116,9 +133,33 @@ class RestContactController extends RestController {
 					'callback'            => array( $this, 'delete_items' ),
 					'permission_callback' => array( $this, 'delete_items_permissions_check' ),
 					'args'                => array(
-						'ids' => array(
+						'ids'   => array(
 							'description' => __( 'Contact IDs.', 'doublescale' ),
 							'type'        => 'array',
+						),
+						'force' => array(
+							'description' => __( 'Also delete financial records (invoices, contracts, credit notes) tied to these contacts.', 'doublescale' ),
+							'type'        => 'boolean',
+							'default'     => false,
+						),
+					),
+				),
+			)
+		);
+
+		register_rest_route(
+			$this->namespace,
+			'/' . $this->rest_base . '/deletion-impact',
+			array(
+				array(
+					'methods'             => WP_REST_Server::CREATABLE,
+					'callback'            => array( $this, 'get_deletion_impact' ),
+					'permission_callback' => array( $this, 'delete_items_permissions_check' ),
+					'args'                => array(
+						'ids' => array(
+							'description' => __( 'Contact IDs to inspect before deletion.', 'doublescale' ),
+							'type'        => 'array',
+							'required'    => true,
 						),
 					),
 				),
@@ -184,6 +225,13 @@ class RestContactController extends RestController {
 					'methods'             => WP_REST_Server::DELETABLE,
 					'callback'            => array( $this, 'delete_item' ),
 					'permission_callback' => array( $this, 'delete_item_permissions_check' ),
+					'args'                => array(
+						'force' => array(
+							'description' => __( 'Also delete financial records tied to this contact.', 'doublescale' ),
+							'type'        => 'boolean',
+							'default'     => false,
+						),
+					),
 				),
 			)
 		);
@@ -268,6 +316,16 @@ class RestContactController extends RestController {
 						'subject' => array(
 							'description' => __( 'Email subject (required for email, ignored for Sms/Whatsapp).', 'doublescale' ),
 							'type'        => 'string',
+							'required'    => false,
+						),
+						'deal_id' => array(
+							'description' => __( 'Link the resulting activity to this deal.', 'doublescale' ),
+							'type'        => 'integer',
+							'required'    => false,
+						),
+						'project_id' => array(
+							'description' => __( 'Link the resulting activity to this project.', 'doublescale' ),
+							'type'        => 'integer',
 							'required'    => false,
 						),
 					),
@@ -575,6 +633,36 @@ class RestContactController extends RestController {
 				)
 			);
 		}
+
+		// Contact file attachments.
+		register_rest_route(
+			$this->namespace,
+			'/' . $this->rest_base . '/(?P<id>\d+)/attachments',
+			array(
+				array(
+					'methods'             => WP_REST_Server::READABLE,
+					'callback'            => array( $this, 'get_attachments' ),
+					'permission_callback' => array( $this, 'get_item_permissions_check' ),
+				),
+				array(
+					'methods'             => WP_REST_Server::CREATABLE,
+					'callback'            => array( $this, 'upload_attachment' ),
+					'permission_callback' => array( $this, 'update_item_permissions_check' ),
+				),
+			)
+		);
+
+		register_rest_route(
+			$this->namespace,
+			'/' . $this->rest_base . '/(?P<id>\d+)/attachments/(?P<attachment_id>\d+)',
+			array(
+				array(
+					'methods'             => WP_REST_Server::DELETABLE,
+					'callback'            => array( $this, 'delete_attachment' ),
+					'permission_callback' => array( $this, 'update_item_permissions_check' ),
+				),
+			)
+		);
 	}
 
 	/**
@@ -1742,7 +1830,7 @@ class RestContactController extends RestController {
 							$query->select( 'id', 'subject', 'body', 'settings' );
 						},
 						'activity'                    => function ( $query ) {
-							$query->select( 'id', 'contact_id', 'activity_type', 'data', 'user_id', 'created_at' );
+							$query->select( 'id', 'activity_type', 'data', 'user_id', 'created_at' );
 						}, // Include activity content for individual messages (email_sent, sms_sent, whatsapp_sent)
 						'communication_tracking_meta' => function ( $query ) {
 							$query->select( 'id', 'communication_tracking_id', 'meta_key', 'meta_value' );
@@ -2213,8 +2301,23 @@ class RestContactController extends RestController {
 	 */
 	public function delete_items( $request ) {
 		try {
-			$contact_ids = $request->get_param( 'ids' ) ? $request->get_param( 'ids' ) : array();
-			$contacts    = ContactModel::find( $contact_ids );
+			$contact_ids = array_values(
+				array_filter(
+					array_map( 'intval', (array) ( $request->get_param( 'ids' ) ? $request->get_param( 'ids' ) : array() ) )
+				)
+			);
+			$force       = rest_sanitize_boolean( $request->get_param( 'force' ) );
+
+			if ( empty( $contact_ids ) ) {
+				return new WP_Error( 'invalid_request', __( 'No contacts selected.', 'doublescale' ), array( 'status' => 400 ) );
+			}
+
+			$guard = $this->guard_contact_deletion( $contact_ids, $force );
+			if ( is_wp_error( $guard ) ) {
+				return $guard;
+			}
+
+			$contacts = ContactModel::find( $contact_ids );
 
 			if ( ! $contacts ) {
 				return new WP_Error( 'not_found', 'Contacts not found', array( 'status' => 404 ) );
@@ -2239,11 +2342,17 @@ class RestContactController extends RestController {
 	 */
 	public function delete_item( $request ) {
 		try {
-			$contact_id = $request->get_param( 'id' );
+			$contact_id = (int) $request->get_param( 'id' );
+			$force      = rest_sanitize_boolean( $request->get_param( 'force' ) );
 			$contact    = ContactModel::find( $contact_id );
 
 			if ( ! $contact ) {
 				return new WP_Error( 'not_found', 'Contact not found', array( 'status' => 404 ) );
+			}
+
+			$guard = $this->guard_contact_deletion( array( $contact_id ), $force );
+			if ( is_wp_error( $guard ) ) {
+				return $guard;
 			}
 
 			$contact->delete();
@@ -2251,6 +2360,249 @@ class RestContactController extends RestController {
 			return new WP_REST_Response( $contact, 200 );
 		} catch ( Exception $e ) {
 			return new WP_Error( 'error', $e->getMessage(), array( 'status' => 400 ) );
+		}
+	}
+
+	/**
+	 * Summarize related records that will be removed or unlinked when contacts are deleted.
+	 *
+	 * @param WP_REST_Request $request Full data about the request.
+	 * @return WP_REST_Response|WP_Error
+	 */
+	public function get_deletion_impact( $request ) {
+		$contact_ids = array_values(
+			array_filter(
+				array_map( 'intval', (array) $request->get_param( 'ids' ) )
+			)
+		);
+
+		if ( empty( $contact_ids ) ) {
+			return new WP_Error( 'invalid_request', __( 'No contacts selected.', 'doublescale' ), array( 'status' => 400 ) );
+		}
+
+		$impact = $this->build_contact_deletion_impact( $contact_ids );
+
+		return new WP_REST_Response(
+			array(
+				'contact_count'  => count( $contact_ids ),
+				'related'        => $impact,
+				'requires_force' => $this->contact_deletion_requires_force( $impact ),
+			),
+			200
+		);
+	}
+
+	/**
+	 * Which of the given contact ids still have invoices.
+	 *
+	 * Invoices reference contacts without a DB constraint, so deletion is
+	 * guarded here instead.
+	 *
+	 * @param array<int|string> $contact_ids Contact ids to check.
+	 * @return array<int>
+	 */
+	private function contact_ids_with_invoices( array $contact_ids ): array {
+		$contact_ids = array_values( array_filter( array_map( 'intval', $contact_ids ) ) );
+
+		if ( empty( $contact_ids ) || ! class_exists( \DoubleScale\Modules\Documents\Models\InvoiceModel::class ) ) {
+			return array();
+		}
+
+		$ids = \DoubleScale\Modules\Documents\Models\InvoiceModel::query()
+			->whereIn( 'contact_id', $contact_ids )
+			->pluck( 'contact_id' )
+			->unique()
+			->values()
+			->toArray();
+
+		return array_map( 'intval', $ids );
+	}
+
+	/**
+	 * Block deletion when financial records exist unless the caller confirmed force.
+	 *
+	 * @param array<int> $contact_ids Contact ids.
+	 * @param bool       $force       Whether to cascade-delete financial records first.
+	 * @return true|WP_Error
+	 */
+	private function guard_contact_deletion( array $contact_ids, bool $force ) {
+		$impact = $this->build_contact_deletion_impact( $contact_ids );
+
+		if ( ! $force && $this->contact_deletion_requires_force( $impact ) ) {
+			return new WP_Error(
+				'contact_has_invoices',
+				__( 'These contacts have invoices and cannot be deleted. Delete or reassign their invoices first.', 'doublescale' ),
+				array(
+					'status'         => 409,
+					'blocked_ids'      => $this->contact_ids_with_invoices( $contact_ids ),
+					'impact'           => $impact,
+					'requires_force'   => true,
+				)
+			);
+		}
+
+		if ( $force ) {
+			$this->cascade_financial_records_for_contacts( $contact_ids );
+		}
+
+		return true;
+	}
+
+	/**
+	 * Whether deletion needs explicit confirmation because financial records exist.
+	 *
+	 * @param array<string, int> $impact Related record counts from {@see build_contact_deletion_impact()}.
+	 * @return bool
+	 */
+	private function contact_deletion_requires_force( array $impact ): bool {
+		foreach ( array( 'invoices', 'contracts', 'credit_notes' ) as $key ) {
+			if ( ! empty( $impact[ $key ] ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Count related CRM records that will be removed or unlinked with these contacts.
+	 *
+	 * @param array<int> $contact_ids Contact ids.
+	 * @return array<string, int>
+	 */
+	private function build_contact_deletion_impact( array $contact_ids ): array {
+		$contact_ids = array_values( array_filter( array_map( 'intval', $contact_ids ) ) );
+
+		$impact = array(
+			'invoices'     => 0,
+			'payments'     => 0,
+			'proposals'    => 0,
+			'deals'        => 0,
+			'projects'     => 0,
+			'tasks'        => 0,
+			'contracts'    => 0,
+			'credit_notes' => 0,
+			'tickets'      => 0,
+			'bookings'     => 0,
+			'activities'   => 0,
+		);
+
+		if ( empty( $contact_ids ) ) {
+			return $impact;
+		}
+
+		if ( class_exists( \DoubleScale\Modules\Documents\Models\InvoiceModel::class ) ) {
+			$invoice_ids = \DoubleScale\Modules\Documents\Models\InvoiceModel::query()
+				->whereIn( 'contact_id', $contact_ids )
+				->pluck( 'id' )
+				->toArray();
+			$impact['invoices'] = count( $invoice_ids );
+
+			if ( ! empty( $invoice_ids ) && class_exists( \DoubleScale\Modules\Documents\Models\PaymentModel::class ) ) {
+				$impact['payments'] = (int) \DoubleScale\Modules\Documents\Models\PaymentModel::query()
+					->whereIn( 'invoice_id', $invoice_ids )
+					->count();
+			}
+		}
+
+		if ( class_exists( \DoubleScale\Modules\Documents\Models\ProposalModel::class ) ) {
+			$impact['proposals'] = (int) \DoubleScale\Modules\Documents\Models\ProposalModel::query()
+				->whereIn( 'contact_id', $contact_ids )
+				->count();
+		}
+
+		if ( class_exists( \DoubleScale\Pro\Modules\Deals\Models\DealModel::class ) ) {
+			$impact['deals'] = (int) \DoubleScale\Pro\Modules\Deals\Models\DealModel::query()
+				->whereIn( 'contact_id', $contact_ids )
+				->count();
+		}
+
+		if ( class_exists( \DoubleScale\Pro\Modules\Projects\Models\ProjectModel::class ) ) {
+			$impact['projects'] = (int) \DoubleScale\Pro\Modules\Projects\Models\ProjectModel::query()
+				->whereIn( 'contact_id', $contact_ids )
+				->count();
+		}
+
+		if ( class_exists( \DoubleScale\Pro\Modules\Tasks\Models\TaskModel::class ) ) {
+			$impact['tasks'] = (int) \DoubleScale\Pro\Modules\Tasks\Models\TaskModel::query()
+				->where( 'entity_type', \DoubleScale\Core\Constants\TaskEntityType::CONTACT )
+				->whereIn( 'entity_id', $contact_ids )
+				->count();
+		}
+
+		if ( class_exists( \DoubleScale\Pro\Modules\Contracts\Models\ContractModel::class ) ) {
+			$impact['contracts'] = (int) \DoubleScale\Pro\Modules\Contracts\Models\ContractModel::query()
+				->whereIn( 'contact_id', $contact_ids )
+				->count();
+		}
+
+		if ( class_exists( \DoubleScale\Pro\Modules\CreditNotes\Models\CreditNoteModel::class ) ) {
+			$impact['credit_notes'] = (int) \DoubleScale\Pro\Modules\CreditNotes\Models\CreditNoteModel::query()
+				->whereIn( 'contact_id', $contact_ids )
+				->count();
+		}
+
+		if ( class_exists( \DoubleScale\Modules\Support\Models\TicketModel::class ) ) {
+			$impact['tickets'] = (int) \DoubleScale\Modules\Support\Models\TicketModel::query()
+				->whereIn( 'contact_id', $contact_ids )
+				->count();
+		}
+
+		if ( class_exists( \DoubleScale\Modules\Booking\Models\BookingModel::class ) ) {
+			$impact['bookings'] = (int) \DoubleScale\Modules\Booking\Models\BookingModel::query()
+				->whereIn( 'contact_id', $contact_ids )
+				->count();
+		}
+
+		if ( class_exists( \DoubleScale\Modules\Activities\Models\ActivityAssociationModel::class ) ) {
+			$impact['activities'] = (int) \DoubleScale\Modules\Activities\Models\ActivityAssociationModel::query()
+				->where( 'entity_type', \DoubleScale\Modules\Activities\Models\ActivityAssociationModel::ENTITY_TYPE_CONTACT )
+				->whereIn( 'entity_id', $contact_ids )
+				->distinct()
+				->count( 'activity_id' );
+		}
+
+		return $impact;
+	}
+
+	/**
+	 * Delete financial records that block contact removal when force-delete is confirmed.
+	 *
+	 * @param array<int> $contact_ids Contact ids.
+	 * @return void
+	 */
+	private function cascade_financial_records_for_contacts( array $contact_ids ): void {
+		$contact_ids = array_values( array_filter( array_map( 'intval', $contact_ids ) ) );
+
+		if ( empty( $contact_ids ) ) {
+			return;
+		}
+
+		if ( class_exists( \DoubleScale\Pro\Modules\CreditNotes\Models\CreditNoteModel::class ) ) {
+			$credit_notes = \DoubleScale\Pro\Modules\CreditNotes\Models\CreditNoteModel::query()
+				->whereIn( 'contact_id', $contact_ids )
+				->get();
+			foreach ( $credit_notes as $credit_note ) {
+				$credit_note->delete();
+			}
+		}
+
+		if ( class_exists( \DoubleScale\Pro\Modules\Contracts\Models\ContractModel::class ) ) {
+			$contracts = \DoubleScale\Pro\Modules\Contracts\Models\ContractModel::query()
+				->whereIn( 'contact_id', $contact_ids )
+				->get();
+			foreach ( $contracts as $contract ) {
+				$contract->delete();
+			}
+		}
+
+		if ( class_exists( \DoubleScale\Modules\Documents\Models\InvoiceModel::class ) ) {
+			$invoices = \DoubleScale\Modules\Documents\Models\InvoiceModel::query()
+				->whereIn( 'contact_id', $contact_ids )
+				->get();
+			foreach ( $invoices as $invoice ) {
+				$invoice->delete();
+			}
 		}
 	}
 
@@ -2385,7 +2737,8 @@ class RestContactController extends RestController {
 
 			$per_page   = $request->get_param( 'per_page' ) ? $request->get_param( 'per_page' ) : 10;
 			$page       = $request->get_param( 'page' ) ? $request->get_param( 'page' ) : 1;
-			$activities = ActivityModel::notes()
+			$activities = ActivityModel::withMorphAppends()
+				->notes()
 				->forContact( $contact_id )
 				->orderBy( 'created_at', 'desc' )
 				->paginate( $per_page, array( '*' ), 'page', $page );
@@ -2777,6 +3130,15 @@ class RestContactController extends RestController {
 	 * @return WP_REST_Response|WP_Error
 	 */
 	public function send_message( $request ) {
+		$access = Permissions::validate_send_contact_message_access(
+			$request->get_param( 'id' ),
+			$request->get_param( 'project_id' ),
+			$request->get_param( 'deal_id' )
+		);
+		if ( is_wp_error( $access ) ) {
+			return $access;
+		}
+
 		$channel = $request->get_param( 'channel' );
 
 		// Validate channel parameter.
@@ -2839,7 +3201,7 @@ class RestContactController extends RestController {
 	 * @return bool
 	 */
 	public function send_message_permissions_check( $request ) {
-		return Permissions::has_sales_rep_access();
+		return Permissions::can_send_contact_message();
 	}
 
 	/**
@@ -3109,6 +3471,214 @@ class RestContactController extends RestController {
 	}
 
 	/**
+	 * List active file attachments for a contact.
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return WP_REST_Response|WP_Error
+	 */
+	public function get_attachments( $request ) {
+		try {
+			$contact = $this->get_contact_for_attachment( $request );
+			if ( is_wp_error( $contact ) ) {
+				return $contact;
+			}
+
+			return new WP_REST_Response(
+				array(
+					'items' => $this->get_contact_attachments_shaped( (int) $contact->id ),
+				),
+				200
+			);
+		} catch ( Exception $e ) {
+			return new WP_Error( 'error', $e->getMessage(), array( 'status' => 400 ) );
+		}
+	}
+
+	/**
+	 * Upload a file attachment to a contact.
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return WP_REST_Response|WP_Error
+	 */
+	public function upload_attachment( $request ) {
+		try {
+			$contact = $this->get_contact_for_attachment( $request );
+			if ( is_wp_error( $contact ) ) {
+				return $contact;
+			}
+
+			$files = $request->get_file_params();
+			$file  = isset( $files['file'] ) && is_array( $files['file'] ) ? $files['file'] : null;
+			if ( ! $file ) {
+				return new WP_Error( 'no_file', __( 'No file was uploaded.', 'doublescale' ), array( 'status' => 400 ) );
+			}
+
+			$existing_count = AttachmentModel::forType( self::CONTACT_ATTACHABLE_TYPE )
+				->where( 'attachable_id', (int) $contact->id )
+				->active()
+				->count();
+
+			$too_many = $this->guard_contact_attachment_count( (int) $existing_count );
+			if ( $too_many ) {
+				return $too_many;
+			}
+
+			$service    = $this->attachment_service();
+			$attachment = $service->store_upload(
+				$file,
+				self::CONTACT_ATTACHABLE_TYPE,
+				(int) $contact->id,
+				array( 'user_id' => get_current_user_id() ),
+				array(
+					'status'         => 'active',
+					'max_size_bytes' => self::CONTACT_ATTACHMENT_MAX_BYTES,
+					'meta'           => array( 'contact_id' => (int) $contact->id ),
+				)
+			);
+
+			if ( is_wp_error( $attachment ) ) {
+				return $attachment;
+			}
+
+			do_action( 'doublescale_contact_file_attached', $contact, $attachment );
+
+			return new WP_REST_Response(
+				$service->shape_for_api( $attachment ),
+				201
+			);
+		} catch ( Exception $e ) {
+			return new WP_Error( 'error', $e->getMessage(), array( 'status' => 400 ) );
+		}
+	}
+
+	/**
+	 * Delete a contact file attachment.
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return WP_REST_Response|WP_Error
+	 */
+	public function delete_attachment( $request ) {
+		try {
+			$contact = $this->get_contact_for_attachment( $request );
+			if ( is_wp_error( $contact ) ) {
+				return $contact;
+			}
+
+			$attachment = $this->find_contact_attachment( $contact, (int) $request->get_param( 'attachment_id' ) );
+			if ( is_wp_error( $attachment ) ) {
+				return $attachment;
+			}
+
+			do_action( 'doublescale_contact_file_removed', $contact, $attachment );
+
+			$attachment->delete();
+
+			return new WP_REST_Response(
+				array(
+					'deleted' => true,
+					'id'      => (int) $request->get_param( 'attachment_id' ),
+				),
+				200
+			);
+		} catch ( Exception $e ) {
+			return new WP_Error( 'error', $e->getMessage(), array( 'status' => 400 ) );
+		}
+	}
+
+	/**
+	 * Resolve a contact for attachment endpoints.
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return ContactModel|WP_Error
+	 */
+	private function get_contact_for_attachment( $request ) {
+		$contact_id = (int) $request->get_param( 'id' );
+		$contact    = ContactModel::find( $contact_id );
+
+		if ( ! $contact ) {
+			return new WP_Error( 'not_found', 'Contact not found', array( 'status' => 404 ) );
+		}
+
+		return $contact;
+	}
+
+	/**
+	 * Fetch active contact attachments shaped for API responses.
+	 *
+	 * @param int $contact_id Contact ID.
+	 * @return array<int, array<string, mixed>>
+	 */
+	private function get_contact_attachments_shaped( int $contact_id ): array {
+		$service = $this->attachment_service();
+		$rows    = AttachmentModel::forType( self::CONTACT_ATTACHABLE_TYPE )
+			->where( 'attachable_id', $contact_id )
+			->active()
+			->orderBy( 'created_at', 'desc' )
+			->get();
+
+		$shaped = array();
+		foreach ( $rows as $attachment ) {
+			$shaped[] = $service->shape_for_api( $attachment );
+		}
+
+		return $shaped;
+	}
+
+	/**
+	 * Resolve a contact-scoped attachment row.
+	 *
+	 * @param ContactModel $contact       Parent contact.
+	 * @param int          $attachment_id Attachment row id.
+	 * @return AttachmentModel|WP_Error
+	 */
+	private function find_contact_attachment( $contact, int $attachment_id ) {
+		$attachment = AttachmentModel::forType( self::CONTACT_ATTACHABLE_TYPE )
+			->where( 'attachable_id', (int) $contact->id )
+			->where( 'id', $attachment_id )
+			->first();
+
+		if ( ! $attachment ) {
+			return new WP_Error( 'not_found', __( 'Attachment not found.', 'doublescale' ), array( 'status' => 404 ) );
+		}
+
+		return $attachment;
+	}
+
+	/**
+	 * Enforce the per-contact attachment count cap.
+	 *
+	 * @param int $existing_count Active attachments already on the contact.
+	 * @return WP_Error|null
+	 */
+	private function guard_contact_attachment_count( int $existing_count ): ?WP_Error {
+		if ( $existing_count >= self::CONTACT_ATTACHMENT_MAX_COUNT ) {
+			return new WP_Error(
+				'too_many_files',
+				sprintf(
+					/* translators: %d: maximum number of files allowed per contact */
+					_n(
+						'You can attach at most %d file to this contact.',
+						'You can attach at most %d files to this contact.',
+						self::CONTACT_ATTACHMENT_MAX_COUNT,
+						'doublescale'
+					),
+					self::CONTACT_ATTACHMENT_MAX_COUNT
+				),
+				array( 'status' => 400 )
+			);
+		}
+
+		return null;
+	}
+
+	/**
+	 * @return AttachmentService
+	 */
+	private function attachment_service(): AttachmentService {
+		return new AttachmentService();
+	}
+
+	/**
 	 * Check if a given request has access to get items
 	 *
 	 * @since 1.0.0
@@ -3118,7 +3688,7 @@ class RestContactController extends RestController {
 	 * @return bool $response Permission check result.
 	 */
 	public function get_items_permissions_check( $request ) {
-		return Permissions::has_sales_rep_access();
+		return Permissions::can_read_contacts();
 	}
 
 	/**
@@ -3183,7 +3753,7 @@ class RestContactController extends RestController {
 	 * @return bool $response Permission check result.
 	 */
 	public function get_item_permissions_check( $request ) {
-		return Permissions::has_sales_rep_access();
+		return Permissions::can_read_contacts();
 	}
 
 	/**

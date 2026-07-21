@@ -38,9 +38,13 @@ class ActivityTypes {
 	 */
 	const CREATED        = 'created';
 	const DEAL_CREATED   = 'deal_created';
+	const PROJECT_CREATED = 'project_created';
+	const PROJECT_STATUS_CHANGED = 'project_status_changed';
 	const STAGE_CHANGED  = 'stage_changed';
 	const VALUE_CHANGED  = 'value_changed';
 	const STATUS_CHANGED = 'status_changed';
+	const FILE_ATTACHED  = 'file_attached';
+	const FILE_REMOVED   = 'file_removed';
 
 	/**
 	 * Authentication activity types
@@ -57,6 +61,7 @@ class ActivityTypes {
 	const SUPPORT_NOTE  = 'support_note';  // Internal-only agent note
 	const SUPPORT_EVENT = 'support_event'; // System-generated activity (status change, assignment, etc.)
 	const TASK_EVENT      = 'task_event';  // System-generated task/subtask lifecycle audit row
+	const PROJECT_EVENT   = 'project_event'; // System-generated project lifecycle audit row
 
 	/**
 	 * Booking lifecycle types — virtual rows projected from `doublescale_bookings`
@@ -91,9 +96,13 @@ class ActivityTypes {
 			self::WHATSAPP_RECEIVED,
 			self::CREATED,
 			self::DEAL_CREATED,
+			self::PROJECT_CREATED,
+			self::PROJECT_STATUS_CHANGED,
 			self::STAGE_CHANGED,
 			self::VALUE_CHANGED,
 			self::STATUS_CHANGED,
+			self::FILE_ATTACHED,
+			self::FILE_REMOVED,
 			self::LOGGED_IN,
 			self::LOGGED_OUT,
 			self::BOOKING_SCHEDULED,
@@ -107,6 +116,7 @@ class ActivityTypes {
 			self::SUPPORT_NOTE,
 			self::SUPPORT_EVENT,
 			self::TASK_EVENT,
+			self::PROJECT_EVENT,
 		);
 	}
 
@@ -139,11 +149,16 @@ class ActivityTypes {
 		return array(
 			self::CREATED,
 			self::DEAL_CREATED,
+			self::PROJECT_CREATED,
+			self::PROJECT_STATUS_CHANGED,
 			self::STAGE_CHANGED,
 			self::VALUE_CHANGED,
 			self::STATUS_CHANGED,
+			self::FILE_ATTACHED,
+			self::FILE_REMOVED,
 			self::SUPPORT_EVENT,
 			self::TASK_EVENT,
+			self::PROJECT_EVENT,
 		);
 	}
 
@@ -231,11 +246,19 @@ class ActivityTypes {
 			/* translators: %s: user name */
 			self::DEAL_CREATED      => sprintf( __( '%s created this record', 'doublescale' ), $user_name ),
 			/* translators: %s: user name */
+			self::PROJECT_CREATED   => sprintf( __( '%s created this project', 'doublescale' ), $user_name ),
+			/* translators: %s: user name */
+			self::PROJECT_STATUS_CHANGED => sprintf( __( '%s changed the project status', 'doublescale' ), $user_name ),
+			/* translators: %s: user name */
 			self::STAGE_CHANGED     => sprintf( __( '%s changed the stage', 'doublescale' ), $user_name ),
 			/* translators: %s: user name */
 			self::VALUE_CHANGED     => sprintf( __( '%s updated the value', 'doublescale' ), $user_name ),
 			/* translators: %s: user name */
 			self::STATUS_CHANGED    => sprintf( __( '%s changed the status', 'doublescale' ), $user_name ),
+			/* translators: %s: user name */
+			self::FILE_ATTACHED     => sprintf( __( '%s attached a file', 'doublescale' ), $user_name ),
+			/* translators: %s: user name */
+			self::FILE_REMOVED      => sprintf( __( '%s removed a file attachment', 'doublescale' ), $user_name ),
 			self::LOGGED_IN         => __( 'Contact logged in', 'doublescale' ),
 			self::LOGGED_OUT        => __( 'Contact logged out', 'doublescale' ),
 			/* translators: %s: user name */
@@ -244,6 +267,7 @@ class ActivityTypes {
 			self::SUPPORT_NOTE      => sprintf( __( '%s added an internal note', 'doublescale' ), $user_name ),
 			self::SUPPORT_EVENT     => __( 'Ticket activity', 'doublescale' ),
 			self::TASK_EVENT        => __( 'Task activity', 'doublescale' ),
+			self::PROJECT_EVENT     => __( 'Project activity', 'doublescale' ),
 		);
 
 		/* translators: %s: user name */
@@ -272,9 +296,13 @@ class ActivityTypes {
 			self::WHATSAPP_RECEIVED   => __( 'Whatsapp Received', 'doublescale' ),
 			self::CREATED             => __( 'Created', 'doublescale' ),
 			self::DEAL_CREATED        => __( 'Deal Created', 'doublescale' ),
+			self::PROJECT_CREATED     => __( 'Project Created', 'doublescale' ),
+			self::PROJECT_STATUS_CHANGED => __( 'Project Status Changed', 'doublescale' ),
 			self::STAGE_CHANGED       => __( 'Stage Changed', 'doublescale' ),
 			self::VALUE_CHANGED       => __( 'Value Changed', 'doublescale' ),
 			self::STATUS_CHANGED      => __( 'Status Changed', 'doublescale' ),
+			self::FILE_ATTACHED       => __( 'File Attached', 'doublescale' ),
+			self::FILE_REMOVED        => __( 'File Removed', 'doublescale' ),
 			self::LOGGED_IN           => __( 'Logged In', 'doublescale' ),
 			self::LOGGED_OUT          => __( 'Logged Out', 'doublescale' ),
 			self::BOOKING_SCHEDULED   => __( 'Booking Scheduled', 'doublescale' ),
@@ -288,6 +316,7 @@ class ActivityTypes {
 			self::SUPPORT_NOTE        => __( 'Ticket Note', 'doublescale' ),
 			self::SUPPORT_EVENT       => __( 'Ticket Activity', 'doublescale' ),
 			self::TASK_EVENT          => __( 'Task Activity', 'doublescale' ),
+			self::PROJECT_EVENT       => __( 'Project Activity', 'doublescale' ),
 		);
 
 		return isset( $labels[ $type ] ) ? $labels[ $type ] : ucfirst( str_replace( '_', ' ', $type ) );

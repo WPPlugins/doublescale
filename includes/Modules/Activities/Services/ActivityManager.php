@@ -144,6 +144,12 @@ final class ActivityManager {
 			}
 		}
 
+		if ( $entity_type === \DoubleScale\Modules\Activities\Models\ActivityAssociationModel::ENTITY_TYPE_PROJECT ) {
+			if ( ! $this->can_manage_project( $entity_id ) ) {
+				return null;
+			}
+		}
+
 		$note_data = array(
 			'title'   => sanitize_text_field( $title ),
 			'content' => wp_kses_post( $content ),
@@ -409,11 +415,17 @@ final class ActivityManager {
 	 * @return \Illuminate\Pagination\LengthAwarePaginator|null
 	 */
 	public function get_activities( $filters = array(), $per_page = 20, $page = 1 ) {
-		$query = ActivityModel::with( array( 'user', 'comments.user', 'associations' ) );
+		$query = ActivityModel::withMorphAppends()->with( array( 'user', 'comments.user' ) );
 
-		// Filter by contact.
+		// Filter by contact via activity_associations (polymorphic).
 		if ( ! empty( $filters['contact_id'] ) ) {
-			$query->where( 'contact_id', $filters['contact_id'] );
+			$query->whereHas(
+				'associations',
+				function ( $q ) use ( $filters ) {
+					$q->where( 'entity_type', \DoubleScale\Modules\Activities\Models\ActivityAssociationModel::ENTITY_TYPE_CONTACT )
+						->where( 'entity_id', $filters['contact_id'] );
+				}
+			);
 		}
 
 		// Filter by deal using activity_associations table.
@@ -452,7 +464,25 @@ final class ActivityManager {
 			}
 		}
 
+		// Filter by project using activity_associations table.
+		if ( ! empty( $filters['entity_id'] ) && ! empty( $filters['entity_type'] ) && (int) $filters['entity_type'] === \DoubleScale\Modules\Activities\Models\ActivityAssociationModel::ENTITY_TYPE_PROJECT ) {
+			if ( ! $this->can_access_project( $filters['entity_id'] ) ) {
+				return null;
+			}
+
+			if ( class_exists( '\DoubleScale\Modules\Activities\Models\ActivityAssociationModel' ) ) {
+				$query->whereHas(
+					'associations',
+					function ( $q ) use ( $filters ) {
+						$q->where( 'entity_type', $filters['entity_type'] )
+							->where( 'entity_id', $filters['entity_id'] );
+					}
+				);
+			}
+		}
+
 		// Exclude activities that have deal or task associations when no entity type is provided.
+		// Contact associations are the contact timeline's source of truth and must not be excluded.
 		if ( empty( $filters['entity_type'] ) ) {
 			if ( class_exists( '\DoubleScale\Modules\Activities\Models\ActivityAssociationModel' ) ) {
 				$query->whereDoesntHave(
@@ -463,11 +493,28 @@ final class ActivityManager {
 							array(
 								\DoubleScale\Modules\Activities\Models\ActivityAssociationModel::ENTITY_TYPE_DEAL,
 								\DoubleScale\Modules\Activities\Models\ActivityAssociationModel::ENTITY_TYPE_TASK,
+								\DoubleScale\Modules\Activities\Models\ActivityAssociationModel::ENTITY_TYPE_PROJECT,
 							)
 						);
 					}
 				);
 			}
+		}
+
+		// Task audit rows only belong on the task activity feed.
+		if (
+			empty( $filters['entity_type'] ) ||
+			(int) $filters['entity_type'] !== \DoubleScale\Modules\Activities\Models\ActivityAssociationModel::ENTITY_TYPE_TASK
+		) {
+			$query->where( 'activity_type', '!=', ActivityTypes::TASK_EVENT );
+		}
+
+		// Project audit rows only belong on the project activity feed.
+		if (
+			empty( $filters['entity_type'] ) ||
+			(int) $filters['entity_type'] !== \DoubleScale\Modules\Activities\Models\ActivityAssociationModel::ENTITY_TYPE_PROJECT
+		) {
+			$query->where( 'activity_type', '!=', ActivityTypes::PROJECT_EVENT );
 		}
 
 		// Filter by activity type.
@@ -523,7 +570,7 @@ final class ActivityManager {
 			$relations[] = 'comments.user';
 		}
 
-		$activity = ActivityModel::with( $relations )->find( $activity_id );
+		$activity = ActivityModel::withMorphAppends()->with( $relations )->find( $activity_id );
 
 		if ( ! $activity ) {
 			return null;
@@ -536,6 +583,11 @@ final class ActivityManager {
 
 		// Check task permissions if activity is associated with a task.
 		if ( $activity->task_id && ! $this->can_access_task( $activity->task_id ) ) {
+			return null;
+		}
+
+		$project_id = $this->get_project_id_from_activity( $activity );
+		if ( $project_id && ! $this->can_access_project( $project_id ) ) {
 			return null;
 		}
 
@@ -554,7 +606,7 @@ final class ActivityManager {
 	 * @return ActivityModel|null
 	 */
 	public function update_activity( $activity_id, $data, $user_id = null ) {
-		$activity = ActivityModel::with( array( 'associations' ) )->find( $activity_id );
+		$activity = ActivityModel::withMorphAppends()->with( array( 'associations' ) )->find( $activity_id );
 
 		if ( ! $activity ) {
 			return null;
@@ -576,6 +628,11 @@ final class ActivityManager {
 
 		// Check task permissions if activity is associated with a task.
 		if ( $activity->task_id && ! $this->can_access_task( $activity->task_id ) ) {
+			return null;
+		}
+
+		$project_id = $this->get_project_id_from_activity( $activity );
+		if ( $project_id && ! $this->can_manage_project( $project_id ) ) {
 			return null;
 		}
 
@@ -659,7 +716,7 @@ final class ActivityManager {
 	 * @return bool
 	 */
 	public function delete_activity( $activity_id, $user_id = null ) {
-		$activity = ActivityModel::find( $activity_id );
+		$activity = ActivityModel::withMorphAppends()->find( $activity_id );
 
 		if ( ! $activity ) {
 			return false;
@@ -681,6 +738,11 @@ final class ActivityManager {
 
 		// Check task permissions if activity is associated with a task.
 		if ( $activity->task_id && ! $this->can_access_task( $activity->task_id ) ) {
+			return false;
+		}
+
+		$project_id = $this->get_project_id_from_activity( $activity );
+		if ( $project_id && ! $this->can_manage_project( $project_id ) ) {
 			return false;
 		}
 
@@ -740,7 +802,7 @@ final class ActivityManager {
 	 * @return ActivityCommentModel|null
 	 */
 	public function add_comment( $activity_id, $content, $user_id = null ) {
-		$activity = ActivityModel::find( $activity_id );
+		$activity = ActivityModel::withMorphAppends()->find( $activity_id );
 
 		if ( ! $activity ) {
 			return null;
@@ -785,7 +847,13 @@ final class ActivityManager {
 	 * @return ActivityCommentModel|null
 	 */
 	public function update_comment( $comment_id, $content, $user_id = null ) {
-		$comment = ActivityCommentModel::with( 'activity.associations' )->find( $comment_id );
+		$comment = ActivityCommentModel::with(
+			array(
+				'activity' => function ( $query ) {
+					$query->withMorphAppends();
+				},
+			)
+		)->find( $comment_id );
 
 		if ( ! $comment ) {
 			return null;
@@ -825,7 +893,13 @@ final class ActivityManager {
 	 * @return bool
 	 */
 	public function delete_comment( $comment_id, $user_id = null ) {
-		$comment = ActivityCommentModel::with( 'activity.associations' )->find( $comment_id );
+		$comment = ActivityCommentModel::with(
+			array(
+				'activity' => function ( $query ) {
+					$query->withMorphAppends();
+				},
+			)
+		)->find( $comment_id );
 
 		if ( ! $comment ) {
 			return false;
@@ -869,9 +943,15 @@ final class ActivityManager {
 	public function get_activity_statistics( $filters = array() ) {
 		$query = ActivityModel::query();
 
-		// Filter by contact.
+		// Filter by contact via activity_associations (polymorphic).
 		if ( ! empty( $filters['contact_id'] ) ) {
-			$query->where( 'contact_id', $filters['contact_id'] );
+			$query->whereHas(
+				'associations',
+				function ( $q ) use ( $filters ) {
+					$q->where( 'entity_type', \DoubleScale\Modules\Activities\Models\ActivityAssociationModel::ENTITY_TYPE_CONTACT )
+						->where( 'entity_id', $filters['contact_id'] );
+				}
+			);
 		}
 
 		// Filter by deal using activity_associations table.
@@ -1006,6 +1086,95 @@ final class ActivityManager {
 	}
 
 	/**
+	 * Check if current user can access a project.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param int  $project_id     Project ID.
+	 * @param bool $require_manage When true, require manage access.
+	 *
+	 * @return string 'ok', 'not_found', 'no_pro', or 'forbidden'.
+	 */
+	private function check_project_access( $project_id, $require_manage = false ): string {
+		if ( ! class_exists( '\DoubleScale\Pro\Modules\Projects\Capabilities' ) ) {
+			return 'no_pro';
+		}
+
+		if ( ! class_exists( '\DoubleScale\Pro\Modules\Projects\Models\ProjectModel' ) ) {
+			return 'no_pro';
+		}
+
+		$project = \DoubleScale\Pro\Modules\Projects\Models\ProjectModel::find( $project_id );
+		if ( ! $project ) {
+			return 'not_found';
+		}
+
+		$can = $require_manage
+			? \DoubleScale\Pro\Modules\Projects\Capabilities::can_manage_project( $project_id )
+			: \DoubleScale\Pro\Modules\Projects\Capabilities::can_read_project( $project_id );
+
+		return $can ? 'ok' : 'forbidden';
+	}
+
+	/**
+	 * Check if current user can read a project (boolean shortcut).
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param int $project_id Project ID.
+	 *
+	 * @return bool
+	 */
+	private function can_access_project( $project_id ) {
+		return 'ok' === $this->check_project_access( $project_id, false );
+	}
+
+	/**
+	 * Check if current user can manage a project (boolean shortcut).
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param int $project_id Project ID.
+	 *
+	 * @return bool
+	 */
+	private function can_manage_project( $project_id ) {
+		return 'ok' === $this->check_project_access( $project_id, true );
+	}
+
+	/**
+	 * Resolve the project ID associated with an activity, if any.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param ActivityModel $activity Activity model.
+	 *
+	 * @return int|null
+	 */
+	private function get_project_id_from_activity( ActivityModel $activity ): ?int {
+		if ( $activity->relationLoaded( 'associations' ) ) {
+			foreach ( $activity->associations as $association ) {
+				if ( (int) $association->entity_type === \DoubleScale\Modules\Activities\Models\ActivityAssociationModel::ENTITY_TYPE_PROJECT ) {
+					return (int) $association->entity_id;
+				}
+			}
+
+			return null;
+		}
+
+		if ( ! class_exists( '\DoubleScale\Modules\Activities\Models\ActivityAssociationModel' ) ) {
+			return null;
+		}
+
+		$entity_id = \DoubleScale\Modules\Activities\Models\ActivityAssociationModel::query()
+			->where( 'activity_id', $activity->id )
+			->where( 'entity_type', \DoubleScale\Modules\Activities\Models\ActivityAssociationModel::ENTITY_TYPE_PROJECT )
+			->value( 'entity_id' );
+
+		return null !== $entity_id ? (int) $entity_id : null;
+	}
+
+	/**
 	 * Get contact_id from deal
 	 *
 	 * @since 1.0.0
@@ -1108,6 +1277,25 @@ final class ActivityManager {
 						'total_pages'  => 0,
 						'pro_active'   => $pro_active,
 						'error'        => $deal_access,
+					),
+				);
+			}
+		}
+
+		// Permission check for project access.
+		if ( ! empty( $filters['entity_type'] ) &&
+			(int) $filters['entity_type'] === \DoubleScale\Modules\Activities\Models\ActivityAssociationModel::ENTITY_TYPE_PROJECT ) {
+			$project_access = $this->check_project_access( $filters['entity_id'], false );
+			if ( 'ok' !== $project_access ) {
+				return array(
+					'data' => array(),
+					'meta' => array(
+						'total'        => 0,
+						'per_page'     => $per_page,
+						'current_page' => $page,
+						'total_pages'  => 0,
+						'pro_active'   => $pro_active,
+						'error'        => $project_access,
 					),
 				);
 			}
@@ -1248,9 +1436,19 @@ final class ActivityManager {
 		$where_clauses = array( '1=1' );
 		$join_clauses  = array();
 
-		// Contact filter.
+		// Contact filter via activity_associations (polymorphic).
 		if ( ! empty( $filters['contact_id'] ) ) {
-			$where_clauses[] = $wpdb->prepare( 'a.contact_id = %d', $filters['contact_id'] );
+			$contact_type    = \DoubleScale\Modules\Activities\Models\ActivityAssociationModel::ENTITY_TYPE_CONTACT;
+			$where_clauses[] = $wpdb->prepare(
+				"EXISTS (
+					SELECT 1 FROM {$associations_table} contact_assoc
+					WHERE contact_assoc.activity_id = a.id
+					AND contact_assoc.entity_type = %d
+					AND contact_assoc.entity_id = %d
+				)",
+				$contact_type,
+				$filters['contact_id']
+			);
 		}
 
 		// Deal/Entity filter (via associations).
@@ -1263,12 +1461,15 @@ final class ActivityManager {
 			);
 		}
 
-		// Exclude activities with deal associations when no entity_type is provided.
+		// Exclude deal- and task-scoped activities when no entity_type is provided.
+		// Task audit rows (task_event) belong on the task activity feed, not contact/deal timelines.
 		if ( empty( $filters['entity_type'] ) ) {
-			$deal_type       = \DoubleScale\Modules\Activities\Models\ActivityAssociationModel::ENTITY_TYPE_DEAL;
+			$deal_type = \DoubleScale\Modules\Activities\Models\ActivityAssociationModel::ENTITY_TYPE_DEAL;
+			$task_type     = \DoubleScale\Modules\Activities\Models\ActivityAssociationModel::ENTITY_TYPE_TASK;
+			$project_type  = \DoubleScale\Modules\Activities\Models\ActivityAssociationModel::ENTITY_TYPE_PROJECT;
 			$where_clauses[] = "NOT EXISTS (
 				SELECT 1 FROM {$associations_table} excl
-				WHERE excl.activity_id = a.id AND excl.entity_type = {$deal_type}
+				WHERE excl.activity_id = a.id AND excl.entity_type IN ({$deal_type}, {$task_type}, {$project_type})
 			)";
 		}
 
@@ -1292,9 +1493,34 @@ final class ActivityManager {
 			);
 		}
 
-		// LEFT JOIN to get deal_id from associations.
-		$deal_entity_type = \DoubleScale\Modules\Activities\Models\ActivityAssociationModel::ENTITY_TYPE_DEAL;
-		$join_clauses[]   = "LEFT JOIN {$associations_table} deal_assoc ON a.id = deal_assoc.activity_id AND deal_assoc.entity_type = {$deal_entity_type}";
+		// Task audit rows only belong on the task activity feed.
+		$task_entity_type = \DoubleScale\Modules\Activities\Models\ActivityAssociationModel::ENTITY_TYPE_TASK;
+		if (
+			empty( $filters['entity_type'] ) ||
+			(int) $filters['entity_type'] !== $task_entity_type
+		) {
+			$where_clauses[] = $wpdb->prepare(
+				'a.activity_type != %s',
+				ActivityTypes::TASK_EVENT
+			);
+		}
+
+		// Project audit rows only belong on the project activity feed.
+		$project_entity_type = \DoubleScale\Modules\Activities\Models\ActivityAssociationModel::ENTITY_TYPE_PROJECT;
+		if (
+			empty( $filters['entity_type'] ) ||
+			(int) $filters['entity_type'] !== $project_entity_type
+		) {
+			$where_clauses[] = $wpdb->prepare(
+				'a.activity_type != %s',
+				ActivityTypes::PROJECT_EVENT
+			);
+		}
+
+		// Project deal_id / contact_id via scalar subqueries — a LEFT JOIN would fan out
+		// when an activity has multiple associations of the same entity_type.
+		$deal_entity_type    = \DoubleScale\Modules\Activities\Models\ActivityAssociationModel::ENTITY_TYPE_DEAL;
+		$contact_entity_type = \DoubleScale\Modules\Activities\Models\ActivityAssociationModel::ENTITY_TYPE_CONTACT;
 
 		$where_sql = implode( ' AND ', $where_clauses );
 		$joins_sql = implode( ' ', $join_clauses );
@@ -1306,8 +1532,8 @@ final class ActivityManager {
 			'activity' as item_type,
 			a.activity_type,
 			NULL as task_type,
-			a.contact_id,
-			deal_assoc.entity_id as deal_id,
+			(SELECT MIN(c.entity_id) FROM {$associations_table} c WHERE c.activity_id = a.id AND c.entity_type = {$contact_entity_type}) as contact_id,
+			(SELECT MIN(d.entity_id) FROM {$associations_table} d WHERE d.activity_id = a.id AND d.entity_type = {$deal_entity_type}) as deal_id,
 			a.data,
 			a.user_id,
 			a.created_at,
@@ -1637,6 +1863,42 @@ final class ActivityManager {
 				$message .= sprintf( __( ' to %s', 'doublescale' ), $recipient );
 			}
 			return $message;
+		}
+
+		if ( ActivityTypes::FILE_ATTACHED === $type || ActivityTypes::FILE_REMOVED === $type ) {
+			$file_name = isset( $data['file_name'] ) ? (string) $data['file_name'] : '';
+			$base      = ActivityTypes::get_activity_message( $type, $user_name );
+			if ( '' !== $file_name ) {
+				/* translators: 1: activity message, 2: file name */
+				return sprintf( __( '%1$s: %2$s', 'doublescale' ), $base, $file_name );
+			}
+			return $base;
+		}
+
+		if ( ActivityTypes::STATUS_CHANGED === $type ) {
+			$actor = $user_name ?? __( 'Someone', 'doublescale' );
+			if ( ! empty( $data['proposal_id'] ) ) {
+				$number = ! empty( $data['proposal_number'] )
+					? (string) $data['proposal_number']
+					: '#' . (int) $data['proposal_id'];
+				return sprintf(
+					/* translators: 1: user name, 2: proposal number */
+					__( '%1$s linked proposal %2$s to this deal', 'doublescale' ),
+					$actor,
+					$number
+				);
+			}
+			if ( ! empty( $data['invoice_id'] ) ) {
+				$number = ! empty( $data['invoice_number'] )
+					? (string) $data['invoice_number']
+					: '#' . (int) $data['invoice_id'];
+				return sprintf(
+					/* translators: 1: user name, 2: invoice number */
+					__( '%1$s linked invoice %2$s to this deal', 'doublescale' ),
+					$actor,
+					$number
+				);
+			}
 		}
 
 		return ActivityTypes::get_activity_message( $type, $user_name );
