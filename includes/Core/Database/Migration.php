@@ -49,6 +49,7 @@ abstract class Migration {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Schema-existence check before dbDelta; caching would mask the real DDL state we need to read.
 		$exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $this->table_name ) );
 		if ( $exists === $this->table_name ) {
+			$this->ensure_columns();
 			return;
 		}
 
@@ -58,5 +59,44 @@ abstract class Migration {
 		$sql   = "CREATE TABLE $this->table_name ( $query ) $charset_collate;";
 
 		dbDelta( $sql );
+
+		// dbDelta can fail silently (e.g. "Specified key was too long" on utf8mb4
+		// hosts with the 1000-byte index limit). Surface that so installs aren't
+		// left missing tables while the migrations ledger still advances.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Post-dbDelta existence check; must read live DDL state.
+		$created = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $this->table_name ) );
+		if ( $created !== $this->table_name ) {
+			$error = $wpdb->last_error ? $wpdb->last_error : 'unknown database error';
+			if ( function_exists( 'doublescale_get_logger' ) ) {
+				doublescale_get_logger()->error(
+					'Failed to create DoubleScale table',
+					array(
+						'table' => $this->table_name,
+						'error' => $error,
+					)
+				);
+			} else {
+				// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- Fallback when logger is unavailable during early install.
+				error_log( sprintf( 'DoubleScale: failed to create table %s (%s)', $this->table_name, $error ) );
+			}
+		}
+
+		$this->ensure_columns();
+	}
+
+	/**
+	 * Add any column declared in {@see get_query()} that is missing on disk.
+	 *
+	 * Safe when the table already exists — CREATE migrations skip dbDelta in
+	 * that case, so later columns would never land without this.
+	 *
+	 * @return void
+	 */
+	public function ensure_columns(): void {
+		if ( empty( $this->table_name ) ) {
+			return;
+		}
+
+		SchemaColumns::ensure_from_query( $this->table_name, $this->get_query() );
 	}
 }

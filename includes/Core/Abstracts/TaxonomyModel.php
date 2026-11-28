@@ -4,9 +4,10 @@ namespace DoubleScale\Core\Abstracts;
 
 defined( 'ABSPATH' ) || exit;
 
-use WPEloquent\Eloquent\Model;
+use DoubleScale\Vendor\WPEloquent\Eloquent\Model;
+use DoubleScale\Core\Constants\CampaignChannel;
 use DoubleScale\Modules\Contacts\Models\ContactModel;
-use Illuminate\Support\Str;
+use DoubleScale\Vendor\Illuminate\Support\Str;
 
 class TaxonomyModel extends Model {
 
@@ -97,7 +98,7 @@ class TaxonomyModel extends Model {
 	 *
 	 * @since 1.0.0
 	 *
-	 * @return \Illuminate\Database\Eloquent\Relations\BelongsToMany
+	 * @return \DoubleScale\Vendor\Illuminate\Database\Eloquent\Relations\BelongsToMany
 	 */
 	public function contacts() {
 		return $this->belongsToMany(
@@ -108,6 +109,84 @@ class TaxonomyModel extends Model {
 		)
 			->wherePivot( 'taxonomy_type', $this->model_slug )
 			->withPivot( 'taxonomy_type' );
+	}
+
+	/**
+	 * Count contacts on this taxonomy who can receive a campaign on the given channel.
+	 *
+	 * Mirrors campaign recipient rules: channel status subscribed, non-empty recipient
+	 * field, and (for lists) subscribed pivot on the list relationship.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param string|int $campaign_type Campaign channel (email, sms, whatsapp).
+	 * @return int
+	 */
+	public function get_eligible_contacts_count( $campaign_type ) {
+		$channel_int = CampaignChannel::ensure_integer( $campaign_type );
+		if ( null === $channel_int ) {
+			return (int) $this->contacts()->distinct()->count();
+		}
+
+		$channel_string  = CampaignChannel::to_string( $channel_int );
+		$status_field    = $channel_string . '_status';
+		$recipient_field = CampaignChannel::get_recipient_field( $channel_int );
+
+		if ( ! $recipient_field ) {
+			return (int) $this->contacts()->distinct()->count();
+		}
+
+		global $wpdb;
+		$pivot_status = $wpdb->prefix . 'doublescale_contact_taxonomy_relationship.status';
+		$taxonomy_id  = (int) $this->id;
+
+		$query = ContactModel::query()
+			->where( $status_field, 'subscribed' )
+			->whereNotNull( $recipient_field )
+			->where( $recipient_field, '!=', '' );
+
+		if ( 'list' === $this->model_slug ) {
+			$query->whereHas(
+				'lists',
+				function ( $q ) use ( $taxonomy_id, $pivot_status ) {
+					$q->where( $q->getModel()->getTable() . '.id', $taxonomy_id )
+						->where( $pivot_status, 'subscribed' );
+				}
+			);
+		} else {
+			$query->whereHas(
+				'tags',
+				function ( $q ) use ( $taxonomy_id ) {
+					$q->where( $q->getModel()->getTable() . '.id', $taxonomy_id );
+				}
+			);
+		}
+
+		return (int) $query->count();
+	}
+
+	/**
+	 * Split a list's members by their subscription to it.
+	 *
+	 * `contacts_count` counts everyone on the list; the contacts screen a list
+	 * links to shows only the subscribed ones. These two numbers let the Lists
+	 * screen show both, so they add up. Tags have no subscription: null.
+	 *
+	 * @since 1.7.0
+	 *
+	 * @return array{subscribed:int,unsubscribed:int}|null
+	 */
+	public function get_subscription_counts() {
+		if ( 'list' !== $this->model_slug ) {
+			return null;
+		}
+
+		$subscribed = (int) $this->contacts()->wherePivot( 'status', 'subscribed' )->distinct()->count();
+
+		return array(
+			'subscribed'   => $subscribed,
+			'unsubscribed' => max( 0, (int) $this->contacts()->distinct()->count() - $subscribed ),
+		);
 	}
 
 	/**
@@ -278,14 +357,9 @@ class TaxonomyModel extends Model {
 			}
 		);
 
-		// Retrieved event - always calculate contacts_count
-		// Count distinct contacts in the relationship to ensure accuracy
-		$dispatcher->listen(
-			"eloquent.retrieved: {$model_name}",
-			function ( $taxonomy ) {
-				$taxonomy->contacts_count = $taxonomy->contacts()->distinct()->count();
-			}
-		);
+		// contacts_count used to be counted here, on every load of every tag and
+		// list (a query each, 20 for one page of contacts). The Tags and Lists
+		// endpoints add it themselves (RestTaxonomyController::attach_contacts_counts()).
 	}
 
 	/**

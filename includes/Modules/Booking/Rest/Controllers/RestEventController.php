@@ -20,13 +20,14 @@ defined( 'ABSPATH' ) || exit;
 use DoubleScale\Modules\Booking\Models\AvailabilityModel;
 use WP_Error;
 use Exception;
-use Illuminate\Support\Arr;
+use DoubleScale\Vendor\Illuminate\Support\Arr;
 use WP_REST_Request;
 use WP_REST_Response;
 use WP_REST_Server;
 use DoubleScale\Core\Abstracts\RestController;
 use DoubleScale\Modules\Booking\Models\EventModel;
 use DoubleScale\Modules\Booking\Capabilities;
+use DoubleScale\Modules\Booking\Helpers\MultisiteScope;
 use DoubleScale\Modules\Booking\Services\AvailabilityService;
 use DoubleScale\Modules\Booking\EventFields\EventFields;
 use DoubleScale\Modules\Booking\Models\CalendarModel;
@@ -521,7 +522,12 @@ class RestEventController extends RestController {
 			}
 
 			if ( 'all' !== $user ) {
+				if ( ! MultisiteScope::is_member( (int) $user ) ) {
+					return new WP_Error( 'rest_event_error', __( 'You do not have permission', 'doublescale' ), array( 'status' => 403 ) );
+				}
 				$query->where( 'user_id', $user );
+			} else {
+				MultisiteScope::apply_user_id_scope( $query );
 			}
 
 			$events = $query->paginate( $per_page, array( '*' ), 'page', $page );
@@ -934,7 +940,7 @@ class RestEventController extends RestController {
 				$user = UserModel::find( $userId );
 
 				if ( $user ) {
-					$user_avatar_url = get_avatar_url( $user->ID );
+					$user_avatar_url = \DoubleScale\Modules\Booking\BookingUtils::host_image_url( $user->ID );
 					$availabilities  = AvailabilityModel::where( 'user_id', $user->ID )->get();
 
 					$users[] = array(
@@ -1582,11 +1588,24 @@ class RestEventController extends RestController {
 				return new WP_Error( 'rest_event_error', __( 'Meta not found', 'doublescale' ), array( 'status' => 404 ) );
 			}
 
-			// For advanced_settings, merge with defaults so legacy events (or events
-			// missing keys added in newer versions) return the full expected shape
-			// instead of an empty/partial object that crashes the React form.
-			if ( 'advanced_settings' === $key ) {
-				$defaults = EventFields::instance()->get_default_advanced_settings();
+			// Merge with defaults so legacy events (or events missing keys added in
+			// newer versions) return the full expected shape instead of an
+			// empty/partial object that crashes the React form.
+			//
+			// `limits` belongs here for the same reason as advanced_settings, and
+			// for a failure that was worse: an event whose limits meta was never
+			// written answers with an empty array, and the availability tab reads
+			// `response.duration.limits` straight off it inside a state updater.
+			// That throws "Cannot read properties of undefined (reading 'limits')"
+			// during render, so the whole event screen renders blank with no way
+			// back except the browser's back button.
+			$defaults_by_key = array(
+				'advanced_settings' => 'get_default_advanced_settings',
+				'limits'            => 'get_default_limit_settings',
+			);
+
+			if ( isset( $defaults_by_key[ $key ] ) ) {
+				$defaults = EventFields::instance()->{$defaults_by_key[ $key ]}();
 				$meta     = is_array( $meta ) ? array_merge( $defaults, $meta ) : $defaults;
 			}
 
@@ -1826,6 +1845,12 @@ class RestEventController extends RestController {
 				$other_event_count = $other_event_count->where( 'id', '!=', $current_event_id );
 			}
 			if ( $other_event_count->count() > 0 ) {
+				// Re-saving limits / other event fields always posts the
+				// current schedule. That is not a schedule edit — refuse
+				// only when the weekly hours actually changed.
+				if ( $this->shared_availability_is_unchanged( $availability, $event_availability ) ) {
+					return true;
+				}
 				return new WP_Error(
 					'rest_event_availability_shared',
 					__( 'This availability is used by other events. Edit it from Booking → Availability, or switch this event to a custom schedule.', 'doublescale' ),
@@ -1896,6 +1921,40 @@ class RestEventController extends RestController {
 					);
 			throw $e;
 		}
+	}
+
+	/**
+	 * Shared schedules may be re-posted unchanged when the event editor saves
+	 * unrelated fields (limits, range). That is not a global hours edit.
+	 *
+	 * @param mixed $availability        AvailabilityModel (or compatible) row.
+	 * @param mixed $event_availability Incoming payload from the event editor.
+	 */
+	private function shared_availability_is_unchanged( $availability, $event_availability ): bool {
+		if ( ! is_array( $event_availability ) || ! array_key_exists( 'value', $event_availability ) ) {
+			return true;
+		}
+		$stored   = $this->normalize_availability_value( $availability->value ?? null );
+		$incoming = $this->normalize_availability_value( $event_availability['value'] );
+		return wp_json_encode( $stored ) === wp_json_encode( $incoming );
+	}
+
+	/**
+	 * @param mixed $value Availability `value` blob (array, JSON, or serialized).
+	 * @return mixed
+	 */
+	private function normalize_availability_value( $value ) {
+		if ( is_string( $value ) ) {
+			$decoded = json_decode( $value, true );
+			if ( JSON_ERROR_NONE === json_last_error() && is_array( $decoded ) ) {
+				return $decoded;
+			}
+			$unserialized = maybe_unserialize( $value );
+			if ( $unserialized !== $value ) {
+				return $unserialized;
+			}
+		}
+		return $value;
 	}
 
 	// Update event availability

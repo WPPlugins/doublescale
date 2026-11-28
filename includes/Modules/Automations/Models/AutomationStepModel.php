@@ -13,7 +13,7 @@ namespace DoubleScale\Modules\Automations\Models;
 
 defined( 'ABSPATH' ) || exit;
 
-use WPEloquent\Eloquent\Model;
+use DoubleScale\Vendor\WPEloquent\Eloquent\Model;
 use DoubleScale\Modules\Tracking\Models\TrackingTemplateModel;
 
 /**
@@ -21,8 +21,38 @@ use DoubleScale\Modules\Tracking\Models\TrackingTemplateModel;
  */
 class AutomationStepModel extends Model {
 
+	/**
+	 * Status of a step that runs normally.
+	 *
+	 * @var string
+	 */
+	const STATUS_ACTIVE = 'active';
 
+	/**
+	 * Status of a step the user has switched off.
+	 *
+	 * A disabled step is kept in the workflow — it stays visible in the builder,
+	 * is versioned, duplicated and exported like any other step — but the engine
+	 * skips over it, so contacts flow straight to the next active step. This lets
+	 * users park an action while iterating instead of deleting it.
+	 *
+	 * @var string
+	 */
+	const STATUS_DISABLED = 'disabled';
 
+	/**
+	 * Status of a soft-deleted step. Excluded from the builder and the engine.
+	 *
+	 * @var string
+	 */
+	const STATUS_DELETED = 'deleted';
+
+	/**
+	 * Statuses that make up the workflow as the user sees it in the builder.
+	 *
+	 * @var string[]
+	 */
+	const EDITABLE_STATUSES = array( self::STATUS_ACTIVE, self::STATUS_DISABLED );
 
 	/**
 	 * Table name
@@ -88,7 +118,7 @@ class AutomationStepModel extends Model {
 	 *
 	 * @since 1.0.0
 	 *
-	 * @return \Illuminate\Database\Eloquent\Relations\BelongsTo
+	 * @return \DoubleScale\Vendor\Illuminate\Database\Eloquent\Relations\BelongsTo
 	 */
 	public function automation() {
 		return $this->belongsTo( AutomationModel::class, 'automation_id', 'id' );
@@ -99,7 +129,7 @@ class AutomationStepModel extends Model {
 	 *
 	 * @since 1.0.0
 	 *
-	 * @return \Illuminate\Database\Eloquent\Relations\HasMany
+	 * @return \DoubleScale\Vendor\Illuminate\Database\Eloquent\Relations\HasMany
 	 */
 	public function contacts() {
 		return $this->hasMany( AutomationContactModel::class, 'step_id', 'id' );
@@ -110,7 +140,7 @@ class AutomationStepModel extends Model {
 	 *
 	 * @since 1.0.0
 	 *
-	 * @return \Illuminate\Database\Eloquent\Relations\HasMany
+	 * @return \DoubleScale\Vendor\Illuminate\Database\Eloquent\Relations\HasMany
 	 */
 	public function processes() {
 		return $this->hasMany( AutomationContactProcessesModel::class, 'step_id', 'id' );
@@ -121,7 +151,7 @@ class AutomationStepModel extends Model {
 	 *
 	 * @since 1.0.0
 	 *
-	 * @return \Illuminate\Database\Eloquent\Relations\BelongsTo
+	 * @return \DoubleScale\Vendor\Illuminate\Database\Eloquent\Relations\BelongsTo
 	 */
 	public function parent() {
 		return $this->belongsTo( self::class, 'parent_id', 'id' );
@@ -132,7 +162,7 @@ class AutomationStepModel extends Model {
 	 *
 	 * @since 1.0.0
 	 *
-	 * @return \Illuminate\Database\Eloquent\Relations\HasMany
+	 * @return \DoubleScale\Vendor\Illuminate\Database\Eloquent\Relations\HasMany
 	 */
 	public function children() {
 		return $this->hasMany( self::class, 'parent_id', 'id' );
@@ -192,7 +222,7 @@ class AutomationStepModel extends Model {
 				$query = $step->newQuery()
 					->where( 'automation_id', $step->automation_id )
 					->where( 'parent_id', $parent_id )
-					->where( 'status', '!=', 'deleted' )
+					->where( 'status', '!=', self::STATUS_DELETED )
 					->where( 'type', 'end_automation' );
 
 				if ( $parent_id ) {

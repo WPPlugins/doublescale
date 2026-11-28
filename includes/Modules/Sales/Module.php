@@ -37,11 +37,16 @@ final class Module extends AbstractModule {
 		return __( 'Sales', 'doublescale' );
 	}
 
+	/**
+	 * Describes what the module offers once enabled.
+	 *
+	 * Deliberately unconditional: `doublescale_sales_documents_ready()` tracks
+	 * whether this module is *active*, so gating the copy on it showed
+	 * "coming soon" to exactly the audience still deciding whether to switch
+	 * Sales on — advertising the feature set as unfinished on the Get Started
+	 * and Settings → Modules cards.
+	 */
 	public function description(): string {
-		if ( ! \doublescale_sales_documents_ready() ) {
-			return __( 'Sales tools for your team. Includes the sales pipeline; proposals and invoices are coming soon.', 'doublescale' );
-		}
-
 		return __( 'Sales workspace with pipelines, proposals, invoices, contracts, credit notes, taxes, subscriptions, and team settings.', 'doublescale' );
 	}
 
@@ -74,6 +79,8 @@ final class Module extends AbstractModule {
 			Rest\Controllers\RestSalesSettingsController::class,
 			Rest\Controllers\RestPortalDocumentsController::class,
 			Rest\Controllers\RestPortalPaymentsController::class,
+			Rest\Controllers\RestPortalStatementController::class,
+			Rest\Controllers\RestPortalDocumentsArchiveController::class,
 			Rest\Controllers\RestSalesAnalyticsController::class,
 		);
 	}
@@ -85,7 +92,6 @@ final class Module extends AbstractModule {
 
 		$dir = $this->module_dir() . '/Migrations';
 		$shared = array(
-			$dir . '/SalesTagIdsColumn.php',
 			$dir . '/SalesTaxesTable.php',
 		);
 
@@ -113,10 +119,16 @@ final class Module extends AbstractModule {
 		require_once $this->module_dir() . '/MergeTags/AbstractSalesMergeTag.php';
 		$this->loadModuleMergeTagFiles();
 
+		// The settings cover proposal, invoice, contract and tax options, so with
+		// only Pipelines switched on there is nothing to configure.
+		if ( ! \doublescale_is_module_active( 'documents' ) && ! \doublescale_is_module_active( 'contracts' ) ) {
+			return;
+		}
+
 		MenuRegistry::add(
 			array(
 				'page_title'      => __( 'Sales Settings', 'doublescale' ),
-				'menu_title'      => __( 'Settings', 'doublescale' ),
+				'menu_title'      => __( 'Sales Settings', 'doublescale' ),
 				'capability'      => 'doublescale_access',
 				'slug'            => 'doublescale&path=sales/settings',
 				'callback'        => array( AdminLoader::class, 'page_wrapper' ),

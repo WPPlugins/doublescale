@@ -26,6 +26,21 @@ class Settings {
 	const OPTION_NAME = 'doublescale_settings';
 
 	/**
+	 * Settings keys a settings screen's request may never write.
+	 *
+	 * Each of these has its own admin-only endpoint. The Booking and General
+	 * settings endpoints merge whatever JSON they receive and are open to
+	 * Booking and CRM Managers, so without this a non-admin could set
+	 * `client_portal.role` to `administrator`, switch on automatic accounts and
+	 * book with their own email to receive an administrator account.
+	 * `client_ip_header` decides which address public rate limits count, so
+	 * only a site administrator may change it.
+	 *
+	 * @var string[]
+	 */
+	const REQUEST_PROTECTED_KEYS = array( 'client_portal', 'client_ip_header' );
+
+	/**
 	 * Get a setting
 	 *
 	 * @since 1.0.0
@@ -99,6 +114,25 @@ class Settings {
 
 		$settings = array_replace( $old_settings, $new_settings );
 		return self::update_all( $settings );
+	}
+
+	/**
+	 * Merge settings that came in a request: like update_many(), minus the
+	 * keys only their own endpoints may write ({@see REQUEST_PROTECTED_KEYS}).
+	 *
+	 * @param array $new_settings Settings from the request body.
+	 * @return boolean
+	 */
+	public static function update_from_request( $new_settings ) {
+		if ( ! is_array( $new_settings ) ) {
+			$new_settings = array();
+		}
+
+		foreach ( self::REQUEST_PROTECTED_KEYS as $key ) {
+			unset( $new_settings[ $key ] );
+		}
+
+		return self::update_many( $new_settings );
 	}
 
 	/**
@@ -182,22 +216,76 @@ class Settings {
 	}
 
 	/**
-	 * Resolve the currency to display for a sales document.
+	 * Whether website tracking is on. The Website Tracking module switch
+	 * (Control Modules) decides; a site that never saved that switch keeps
+	 * the choice it made in the old Settings → Website Tracking toggle (on
+	 * by default). Pro's module follows the same rule.
 	 *
-	 * Currency is a single global setting (like deals), but once a document has
-	 * been sent to the customer its currency is frozen to whatever was stored at
-	 * that time — changing the global currency afterwards must not retroactively
-	 * relabel money the customer has already seen or paid. Documents that have
-	 * not been sent yet (drafts) always follow the current global currency.
+	 * @return bool
+	 */
+	public static function is_website_tracking_enabled() {
+		$modules = get_option( 'doublescale_enabled_modules', array() );
+		$enabled = is_array( $modules ) && array_key_exists( 'websitetracking', $modules )
+			? (bool) $modules['websitetracking']
+			: self::website_tracking_setting_on();
+
+		return (bool) apply_filters( 'doublescale_website_tracking_enabled', $enabled );
+	}
+
+	/**
+	 * The old Settings → Website Tracking toggle (on unless it was switched
+	 * off). Only read for sites that never saved the module switch.
+	 *
+	 * @return bool
+	 */
+	public static function website_tracking_setting_on() {
+		$tracking = self::get( 'website_tracking', array() );
+		$raw      = is_array( $tracking ) && isset( $tracking['enabled'] ) ? $tracking['enabled'] : true;
+		$enabled  = filter_var( $raw, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE );
+
+		return null === $enabled ? (bool) $raw : $enabled;
+	}
+
+	/**
+	 * First day of the week for CRM calendars (date-fns weekStartsOn).
+	 *
+	 * 0 = Sunday, 1 = Monday, … 6 = Saturday. Defaults to Monday.
 	 *
 	 * @since 1.0.0
 	 *
-	 * @param string|null $stored_currency Currency stored on the record.
-	 * @param mixed       $sent_at         Truthy once the document was sent (e.g. `sent_at` timestamp).
+	 * @return int
+	 */
+	public static function get_calendar_week_starts_on() {
+		$calendar = self::get( 'calendar', array() );
+		if ( ! is_array( $calendar ) ) {
+			return 1;
+		}
+
+		$day = isset( $calendar['week_starts_on'] ) ? (int) $calendar['week_starts_on'] : 1;
+		if ( $day < 0 || $day > 6 ) {
+			return 1;
+		}
+
+		return $day;
+	}
+
+	/**
+	 * Resolve the currency to display for a sales document.
+	 *
+	 * A non-empty stored code is an explicit choice (or a value frozen on send).
+	 * NULL/empty means inherit the current global setting. Freeze happens on the
+	 * write path (send), so `$sent_at` is unused for resolution — kept in the
+	 * signature because ~25 call sites pass it.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param string|null $stored_currency Currency stored on the record (NULL = inherit).
+	 * @param mixed       $sent_at         Unused; freeze is on the write path.
 	 * @return string Currency code (e.g., 'USD', 'EUR').
 	 */
 	public static function document_currency( $stored_currency, $sent_at ) {
-		if ( ! empty( $sent_at ) && ! empty( $stored_currency ) ) {
+		unset( $sent_at );
+		if ( ! empty( $stored_currency ) ) {
 			return (string) $stored_currency;
 		}
 		return self::get_currency();
@@ -284,5 +372,24 @@ class Settings {
 		);
 
 		return false === $decrypted ? $value : $decrypted;
+	}
+
+	/**
+	 * Whether incoming WhatsApp STOP-style keywords should auto-unsubscribe contacts.
+	 *
+	 * When disabled, use the Unsubscribe WhatsApp automation action instead.
+	 *
+	 * @since 1.3.0
+	 *
+	 * @return bool
+	 */
+	public static function is_whatsapp_auto_keyword_unsubscribe_enabled() {
+		$whatsapp = self::get( 'whatsapp', array() );
+
+		if ( ! is_array( $whatsapp ) || ! array_key_exists( 'auto_keyword_unsubscribe', $whatsapp ) ) {
+			return true;
+		}
+
+		return (bool) $whatsapp['auto_keyword_unsubscribe'];
 	}
 }

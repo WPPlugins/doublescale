@@ -7,6 +7,8 @@
 
 namespace DoubleScale\Core;
 
+use DoubleScale\Core\Services\SchemaGuard;
+
 defined( 'ABSPATH' ) || exit;
 
 abstract class AbstractModule implements ModuleInterface {
@@ -65,15 +67,21 @@ abstract class AbstractModule implements ModuleInterface {
 	}
 
 	public function boot( Container $container ): void {
+		// Repair any column the migration ledger recorded as applied but that
+		// never physically landed — see SchemaGuard for why a ledger-only
+		// migration can leave a site permanently missing a column.
+		//
+		// Deferred to `admin_init` rather than run inline: schema repair is a
+		// database concern, and doing it during boot would put DDL on the path
+		// of every front-end and REST request, including route registration.
+		if ( function_exists( 'add_action' ) ) {
+			add_action( 'admin_init', array( SchemaGuard::class, 'reconcile' ), 5 );
+		}
+
 		if ( $controllers = $this->restControllers() ) {
-			add_action(
-				'rest_api_init',
-				static function () use ( $controllers ) {
-					foreach ( $controllers as $class ) {
-						( new $class() )->register_routes();
-					}
-				}
-			);
+			// Registers on rest_api_init; a DoubleScale API call builds only the
+			// controllers of the modules that own its route (see RestRouteRegistry).
+			RestRouteRegistry::add( static::class, $controllers );
 		}
 	}
 
@@ -219,6 +227,19 @@ abstract class AbstractModule implements ModuleInterface {
 		if ( ! is_dir( $dir ) ) {
 			return;
 		}
+		// Merge tags are read only when a message is rendered or the editor lists
+		// them: include the files on first read (see DefersRegistration).
+		\DoubleScale\Core\MergeTags\MergeTagsManager::instance()->defer(
+			static function () use ( $dir ) {
+				self::require_merge_tag_files( $dir );
+			}
+		);
+	}
+
+	/**
+	 * @param string $dir A module's MergeTags directory.
+	 */
+	private static function require_merge_tag_files( string $dir ): void {
 		$it = new \RecursiveDirectoryIterator( $dir, \FilesystemIterator::SKIP_DOTS );
 		$ri = new \RecursiveIteratorIterator( $it );
 		$re = new \RegexIterator( $ri, '/\\.php$/' );

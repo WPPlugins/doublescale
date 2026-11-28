@@ -13,7 +13,7 @@ namespace DoubleScale\Modules\Automations\Models;
 
 defined( 'ABSPATH' ) || exit;
 
-use WPEloquent\Eloquent\Model;
+use DoubleScale\Vendor\WPEloquent\Eloquent\Model;
 use DoubleScale\Modules\Tracking\Models\CommunicationTrackingModel;
 
 /**
@@ -100,7 +100,7 @@ class AutomationModel extends Model {
 	 *
 	 * @since 1.0.0
 	 *
-	 * @return \Illuminate\Database\Eloquent\Relations\HasMany
+	 * @return \DoubleScale\Vendor\Illuminate\Database\Eloquent\Relations\HasMany
 	 */
 	public function contacts() {
 		return $this->hasMany( AutomationContactModel::class, 'automation_id', 'id' );
@@ -111,7 +111,7 @@ class AutomationModel extends Model {
 	 *
 	 * @since 1.0.0
 	 *
-	 * @return \Illuminate\Database\Eloquent\Relations\HasMany
+	 * @return \DoubleScale\Vendor\Illuminate\Database\Eloquent\Relations\HasMany
 	 */
 	public function steps() {
 		return $this->hasMany( AutomationStepModel::class, 'automation_id', 'id' );
@@ -122,7 +122,7 @@ class AutomationModel extends Model {
 	 *
 	 * @since 1.0.0
 	 *
-	 * @return \Illuminate\Database\Eloquent\Relations\HasMany
+	 * @return \DoubleScale\Vendor\Illuminate\Database\Eloquent\Relations\HasMany
 	 */
 	public function processes() {
 		return $this->hasMany( AutomationContactProcessesModel::class, 'automation_id', 'id' );
@@ -133,7 +133,7 @@ class AutomationModel extends Model {
 	 *
 	 * @since 1.0.0
 	 *
-	 * @return \Illuminate\Database\Eloquent\Relations\HasMany
+	 * @return \DoubleScale\Vendor\Illuminate\Database\Eloquent\Relations\HasMany
 	 */
 	public function messages() {
 		return $this->hasMany( CommunicationTrackingModel::class, 'source_id', 'id' )
@@ -150,9 +150,36 @@ class AutomationModel extends Model {
 	 * @return AutomationModel[]
 	 */
 	public static function get_automations_by_trigger( $trigger ) {
-		return self::where( 'trigger', $trigger )
+		$trigger = (string) $trigger;
+		if ( isset( self::$by_trigger_cache[ $trigger ] ) ) {
+			return self::$by_trigger_cache[ $trigger ];
+		}
+
+		$automations = self::where( 'trigger', $trigger )
 			->where( 'status', 'active' )
 			->get();
+
+		self::$by_trigger_cache[ $trigger ] = $automations;
+		return $automations;
+	}
+
+	/**
+	 * Per-request memo for get_automations_by_trigger().
+	 *
+	 * A bulk operation fires the same trigger once per contact; without this
+	 * every contact cost a query. Cleared whenever an automation is saved or
+	 * deleted, and at the start of each queued action so a long-running runner
+	 * sees edits.
+	 *
+	 * @var array<string, \DoubleScale\Vendor\Illuminate\Support\Collection>
+	 */
+	private static $by_trigger_cache = array();
+
+	/**
+	 * Forget the trigger → automations memo.
+	 */
+	public static function flush_trigger_cache() {
+		self::$by_trigger_cache = array();
 	}
 
 	/**
@@ -177,7 +204,7 @@ class AutomationModel extends Model {
 	 */
 	public function get_first_step() {
 		return $this->steps()
-			->where( 'status', 'active' )
+			->where( 'status', AutomationStepModel::STATUS_ACTIVE )
 			->where( 'parent_id', 0 )
 			->orderBy( 'order', 'asc' )
 			->first();
@@ -192,7 +219,7 @@ class AutomationModel extends Model {
 	 */
 	public function get_last_step() {
 		return $this->steps()
-			->where( 'status', 'active' )
+			->where( 'status', AutomationStepModel::STATUS_ACTIVE )
 			->orderBy( 'order', 'desc' )
 			->first();
 	}
@@ -208,7 +235,7 @@ class AutomationModel extends Model {
 	 */
 	public function get_step_by_order( $order ) {
 		return $this->steps()
-			->where( 'status', 'active' )
+			->where( 'status', AutomationStepModel::STATUS_ACTIVE )
 			->where( 'order', $order )
 			->first();
 	}
@@ -226,7 +253,7 @@ class AutomationModel extends Model {
 		// For root level steps, get the next root level step
 		if ( 0 == $step->parent_id ) {
 			return $this->steps()
-				->where( 'status', 'active' )
+				->where( 'status', AutomationStepModel::STATUS_ACTIVE )
 				->where( 'parent_id', 0 )
 				->where( 'order', '>', $step->order )
 				->orderBy( 'order', 'asc' )
@@ -235,7 +262,7 @@ class AutomationModel extends Model {
 
 		// For branch steps, first look for next step in the same branch
 		$next_step = $this->steps()
-			->where( 'status', 'active' )
+			->where( 'status', AutomationStepModel::STATUS_ACTIVE )
 			->where( 'parent_id', $step->parent_id )
 			->where( 'condition', $step->condition )
 			->where( 'order', '>', $step->order )
@@ -253,7 +280,7 @@ class AutomationModel extends Model {
 				// If parent condition is also nested, find next step in its parent context
 				if ( $parent_step->parent_id > 0 ) {
 					$next_step = $this->steps()
-						->where( 'status', 'active' )
+						->where( 'status', AutomationStepModel::STATUS_ACTIVE )
 						->where( 'parent_id', $parent_step->parent_id )
 						->where( 'condition', $parent_step->condition )
 						->where( 'order', '>', $parent_step->order )
@@ -262,7 +289,7 @@ class AutomationModel extends Model {
 				} else {
 					// Parent condition is at root level, find next root level step
 					$next_step = $this->steps()
-						->where( 'status', 'active' )
+						->where( 'status', AutomationStepModel::STATUS_ACTIVE )
 						->where( 'parent_id', 0 )
 						->where( 'order', '>', $parent_step->order )
 						->orderBy( 'order', 'asc' )
@@ -314,6 +341,19 @@ class AutomationModel extends Model {
 	public static function boot() {
 		parent::boot();
 
+		self::saved(
+			function () {
+				self::flush_trigger_cache();
+				\DoubleScale\Modules\Automations\Services\TriggerBootPlan::forget_active();
+			}
+		);
+		self::deleted(
+			function () {
+				self::flush_trigger_cache();
+				\DoubleScale\Modules\Automations\Services\TriggerBootPlan::forget_active();
+			}
+		);
+
 		self::deleting(
 			function ( $automation ) {
 				$automation->contacts()->delete();
@@ -321,14 +361,20 @@ class AutomationModel extends Model {
 				$automation->processes()->delete();
 			}
 		);
+	}
 
-		// Delete draft steps will retrerive the automation
-		self::retrieved(
-			function ( $automation ) {
-				$automation->steps()
-					->where( 'status', 'draft' )
-					->delete();
-			}
-		);
+	/**
+	 * Delete an automation's unsaved draft steps.
+	 *
+	 * Runs when the editor opens the automation. It used to run on every load
+	 * of an automation, which cost a DELETE per automation on each request
+	 * that read them (triggers, cron, lists).
+	 *
+	 * @param int $automation_id Automation ID.
+	 */
+	public static function delete_draft_steps( $automation_id ) {
+		AutomationStepModel::where( 'automation_id', $automation_id )
+			->where( 'status', 'draft' )
+			->delete();
 	}
 }

@@ -19,7 +19,7 @@ defined( 'ABSPATH' ) || exit;
 
 use WP_Error;
 use Exception;
-use Illuminate\Support\Arr;
+use DoubleScale\Vendor\Illuminate\Support\Arr;
 use WP_REST_Request;
 use WP_REST_Response;
 use WP_REST_Server;
@@ -30,6 +30,7 @@ use DoubleScale\Modules\Booking\Capabilities;
 use DoubleScale\Modules\Booking\Managers\IntegrationsManager;
 use DoubleScale\Modules\Booking\Models\UserModel;
 use DoubleScale\Modules\Booking\Helpers\IntegrationsHelper;
+use DoubleScale\Modules\Booking\Helpers\MultisiteScope;
 
 /**
  * Calendar Controller class
@@ -396,7 +397,16 @@ class RestCalendarController extends RestController {
 			}
 
 			if ( 'all' !== $user ) {
+				if ( ! MultisiteScope::is_member( (int) $user ) ) {
+					return new WP_Error(
+						'rest_calendar_error',
+						__( 'You do not have permission', 'doublescale' ),
+						array( 'status' => 403 )
+					);
+				}
 				$query->where( 'user_id', $user );
+			} else {
+				MultisiteScope::apply_user_id_scope( $query );
 			}
 
 			if ( 'all' !== $type ) {
@@ -673,7 +683,7 @@ class RestCalendarController extends RestController {
 			foreach ( $calendar_team as $teamId ) {
 				$user = UserModel::where( 'ID', $teamId )->first();
 				if ( $user ) {
-					$user_avatar_url = get_avatar_url( $user->ID );
+					$user_avatar_url = \DoubleScale\Modules\Booking\BookingUtils::host_image_url( $user->ID );
 					$users[]         = array(
 						'ID'           => $user->ID,
 						'display_name' => $user->display_name,

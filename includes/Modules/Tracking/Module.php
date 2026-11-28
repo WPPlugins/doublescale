@@ -15,9 +15,22 @@ namespace DoubleScale\Modules\Tracking;
 defined( 'ABSPATH' ) || exit;
 
 use DoubleScale\Core\AbstractModule;
+use DoubleScale\Core\Abilities\ProvidesAbilities;
+use DoubleScale\Modules\Tracking\Abilities\TrackingAbilities;
 use DoubleScale\Core\Container;
 
-final class Module extends AbstractModule {
+final class Module extends AbstractModule implements ProvidesAbilities {
+
+	/**
+	 * Read-only abilities for this module.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @return array<string, array<string, mixed>>
+	 */
+	public function abilities(): array {
+		return TrackingAbilities::definitions();
+	}
 
 	public function slug(): string {
 		return 'tracking';
@@ -45,11 +58,6 @@ final class Module extends AbstractModule {
 			static fn() => Email::instance()
 		);
 
-		$container->singleton(
-			Whatsapp::class,
-			static fn() => Whatsapp::instance()
-		);
-
 		$container->singleton( Services\TrackingService::class );
 	}
 
@@ -57,6 +65,12 @@ final class Module extends AbstractModule {
 		parent::boot( $container );
 
 		$container->get( Email::class );
-		$container->get( Whatsapp::class );
+
+		// Every Pro release boots its receivers on doublescale_modules_booted
+		// only when AbstractTracking is already loaded (class_exists( …, false )).
+		// Free's WhatsApp receiver used to load it and free no longer ships
+		// one, so load the base class itself — without it older Pro releases
+		// would silently stop answering SMS webhooks.
+		class_exists( Abstracts\AbstractTracking::class );
 	}
 }

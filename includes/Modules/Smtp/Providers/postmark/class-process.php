@@ -14,7 +14,6 @@ defined( 'ABSPATH' ) || exit;
 
 use Exception;
 use DoubleScale\Modules\Smtp\Mailer\Provider\Process as Abstract_Process;
-use Postmark\Models\PostmarkAttachment;
 use WP_Error;
 
 /**
@@ -94,7 +93,7 @@ class Process extends Abstract_Process {
 	 * @param string $subject
 	 */
 	public function set_subject( $subject ) {
-		$this->body['Subject'] = sanitize_text_field( $subject );
+		$this->body['Subject'] = self::sanitize_subject( $subject );
 	}
 
 	/**

@@ -65,16 +65,20 @@ class Store {
 		$plugins_dir = trailingslashit( dirname( dirname( DOUBLESCALE_PLUGIN_FILE ) ) );
 
 		$addons = array(
-			// 'zapier'       => array(
-			// 	'name'        => 'Zapier',
-			// 	'slug'        => 'zapier',
-			// 	'description' => __( 'Connect Plugin with Zapier to automate your CRM with 5000+ apps.', 'doublescale' ),
-			// 	'plugin_file' => file_exists( $plugins_dir . 'DoubleScale-Zapier/doublescale-zapier.php' )
-			// 		? 'DoubleScale-Zapier/doublescale-zapier.php'
-			// 		: 'DS-Zapier/ds-zapier.php',
-			// 	'image'       => 'zapier/zapier.svg',
-			// 	'plan'        => 'plus',
-			// ),
+			// Always list Zapier so Integrations can show an AddonCard even when the
+			// doublescale-zapier plugin is not activated (free or Pro without the addon).
+			'zapier'        => array(
+				'name'        => 'Zapier',
+				'slug'        => 'zapier',
+				'description' => __( 'Connect Plugin with Zapier to automate your CRM with 5000+ apps.', 'doublescale' ),
+				'plugin_file' => file_exists( $plugins_dir . 'DoubleScale-Zapier/doublescale-zapier.php' )
+					? 'doublescale-zapier/doublescale-zapier.php'
+					: ( file_exists( $plugins_dir . 'DoubleScale-Zapier/doublescale-zapier.php' )
+						? 'DoubleScale-Zapier/doublescale-zapier.php'
+						: 'DoubleScale-Zapier/doublescale-zapier.php' ),
+				'image'       => 'zapier/zapier.svg',
+				'plan'        => 'plus',
+			),
 			// 'make'   => array(
 			// 'name'        => 'Make',
 			// 'slug'        => 'make',
@@ -84,31 +88,51 @@ class Store {
 			// 'plan'        => 'basic',
 			// ),
 			'white-label'   => array(
-				'name'        => 'White Labeling',
+				'name'        => __( 'White Labeling', 'doublescale' ),
 				'slug'        => 'white-label',
 				'description' => __( 'Remove Plugin branding and replace with your own plugin name, logo, menu icon, and brand colors.', 'doublescale' ),
-				'plugin_file' => file_exists( $plugins_dir . 'doublescale-whitelabeling/doublescale-white-labeling.php' )
-					? 'doublescale-whitelabeling/doublescale-white-labeling.php'
-					: 'doublescale-whitelabeling/doublescale-white-labeling.php',
+				'plugin_file' => self::resolve_white_label_plugin_file( $plugins_dir ),
 				'image'       => 'white-label/white-label.svg',
-				'plan'        => 'enterprise',
+				'plan'        => 'agency',
 			),
-			'ai-assistant'  => array(
-				'name'        => 'AI Assistant',
-				'slug'        => 'ai-assistant',
-				'description' => __( 'AI-powered CRM assistant with chat panel, tool calling, conversation history, and MCP tools for managing contacts, deals, campaigns, and more.', 'doublescale' ),
-				'plugin_file' => self::resolve_ai_assistant_plugin_file( $plugins_dir ),
-				'image'       => 'ai-assistant/ai-assistant.svg',
+			'time-tracking' => array(
+				'name'        => __( 'Time Tracking', 'doublescale' ),
+				'slug'        => 'time-tracking',
+				'description' => __( 'Timers and time sheets on projects, tasks, subtasks and deals. Turn tracked time into invoices.', 'doublescale' ),
+				'plugin_file' => file_exists( $plugins_dir . 'doublescale-time-tracking/doublescale-time-tracking.php' )
+					? 'doublescale-time-tracking/doublescale-time-tracking.php'
+					: 'DoubleScale-Time-Tracking/doublescale-time-tracking.php',
+				'image'       => 'time-tracking/time-tracking.svg',
 				'plan'        => 'plus',
 			),
-			'subscriptions' => array(
-				'name'        => 'Subscriptions',
-				'slug'        => 'subscriptions',
-				'description' => __( 'Recurring Stripe billing — subscribe customers to a plan, auto-charge each cycle, and record a child invoice per charge.', 'doublescale' ),
-				'plugin_file' => self::resolve_subscriptions_plugin_file( $plugins_dir ),
-				'image'       => 'subscriptions/subscriptions.svg',
-				'plan'        => 'enterprise',
+			'custom-objects' => array(
+				'name'        => __( 'Custom Objects', 'doublescale' ),
+				'slug'        => 'custom-objects',
+				'description' => __( 'Your own record types, such as properties, vehicles or policies, with their own fields, linked to contacts, companies and each other.', 'doublescale' ),
+				// The release zip unpacks to DoubleScale-CustomObjects/, so that is the
+				// default; the installer rejects any other folder as a path mismatch.
+				'plugin_file' => file_exists( $plugins_dir . 'doublescale-custom-objects/doublescale-custom-objects.php' )
+					? 'doublescale-custom-objects/doublescale-custom-objects.php'
+					: 'DoubleScale-CustomObjects/doublescale-custom-objects.php',
+				'image'       => 'custom-objects/custom-objects.svg',
+				'plan'        => 'plus',
 			),
+			// 'ai-assistant'  => array(
+			// 	'name'        => __( 'AI Assistant', 'doublescale' ),
+			// 	'slug'        => 'ai-assistant',
+			// 	'description' => __( 'AI-powered CRM assistant with chat panel, tool calling, conversation history, and MCP tools for managing contacts, deals, campaigns, and more.', 'doublescale' ),
+			// 	'plugin_file' => self::resolve_ai_assistant_plugin_file( $plugins_dir ),
+			// 	'image'       => 'ai-assistant/ai-assistant.svg',
+			// 	'plan'        => 'plus',
+			// ),
+			// 'subscriptions' => array(
+			// 	'name'        => __( 'Subscriptions', 'doublescale' ),
+			// 	'slug'        => 'subscriptions',
+			// 	'description' => __( 'Recurring Stripe billing — subscribe customers to a plan, auto-charge each cycle, and record a child invoice per charge.', 'doublescale' ),
+			// 	'plugin_file' => self::resolve_subscriptions_plugin_file( $plugins_dir ),
+			// 	'image'       => 'subscriptions/subscriptions.svg',
+			// 	'plan'        => 'enterprise',
+			// ),
 		);
 
 		$this->addons = apply_filters( 'doublescale_store_addons', $addons );
@@ -266,6 +290,28 @@ class Store {
 		}
 
 		wp_send_json_success( esc_html__( 'Addon activated successfully', 'doublescale' ), 200 );
+	}
+
+	/**
+	 * Resolve the White Labeling add-on plugin file path across naming conventions.
+	 *
+	 * @param string $plugins_dir Absolute path to the plugins directory.
+	 * @return string Plugin file relative path.
+	 */
+	private static function resolve_white_label_plugin_file( $plugins_dir ) {
+		$candidates = array(
+			'DoubleScale-WhiteLabeling/doublescale-white-labeling.php',
+			'doublescale-whitelabeling/doublescale-white-labeling.php',
+			'DS-WhiteLabeling/ds-white-labeling.php',
+		);
+
+		foreach ( $candidates as $file ) {
+			if ( file_exists( $plugins_dir . $file ) ) {
+				return $file;
+			}
+		}
+
+		return $candidates[0];
 	}
 
 	/**

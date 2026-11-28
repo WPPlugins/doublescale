@@ -64,12 +64,15 @@ final class InvoicePayable {
 			return false;
 		}
 
-		$modes = PaymentMode::normalize_list( $invoice->allowed_payment_modes );
-		if ( empty( $modes ) ) {
+		$split = PaymentMode::split_modes( $invoice->allowed_payment_modes );
+		// Nothing ticked (older invoices): every enabled gateway.
+		if ( empty( $split['online'] ) && empty( $split['offline'] ) ) {
 			return true;
 		}
 
-		return in_array( $gateway_slug, $modes, true );
+		// Otherwise only the gateways the invoice ticked, as the invoice form and
+		// the admin view say: only offline methods ticked means no online payment.
+		return in_array( $gateway_slug, $split['online'], true );
 	}
 
 	/**

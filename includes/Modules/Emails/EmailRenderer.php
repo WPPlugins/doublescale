@@ -41,6 +41,13 @@ class EmailRenderer {
 	private $button_settings = array();
 
 	/**
+	 * Theme link settings from template
+	 *
+	 * @var array
+	 */
+	private $link_settings = array();
+
+	/**
 	 * Rendered conditional section IDs for current render
 	 *
 	 * @var array
@@ -150,6 +157,13 @@ class EmailRenderer {
 		// Get global settings from builder data
 		$global_settings = isset( $builder_data['globalSettings'] ) ? $builder_data['globalSettings'] : array();
 
+		if ( isset( $builder_data['linkSettings'] ) && is_array( $builder_data['linkSettings'] ) ) {
+			$this->link_settings = $builder_data['linkSettings'];
+		}
+		if ( isset( $builder_data['buttonSettings'] ) && is_array( $builder_data['buttonSettings'] ) ) {
+			$this->button_settings = $builder_data['buttonSettings'];
+		}
+
 		// Process preview text if provided
 		if ( ! empty( $preview_text ) && $contact ) {
 			$preview_text = MergeTagsManager::instance()->process_merge_tags( $preview_text, $contact );
@@ -205,6 +219,10 @@ class EmailRenderer {
 			$this->button_settings = $content['buttonSettings'];
 		}
 
+		if ( isset( $content['linkSettings'] ) && is_array( $content['linkSettings'] ) ) {
+			$this->link_settings = $content['linkSettings'];
+		}
+
 		// Extract global settings (with defaults)
 		$canvas_color        = isset( $global_settings['canvasColor'] ) ? $global_settings['canvasColor'] : '#ffffff';
 		$canvas_width        = isset( $global_settings['canvasWidth'] ) ? $global_settings['canvasWidth'] : 900;
@@ -215,6 +233,14 @@ class EmailRenderer {
 
 		// Store canvas width for use in render_section
 		$this->canvas_width = $canvas_width;
+
+		if ( ! empty( $background_image ) && false !== strpos( $background_image, '{{ASSETS_URL}}' ) && defined( 'DOUBLESCALE_PLUGIN_URL' ) ) {
+			$background_image = str_replace(
+				'{{ASSETS_URL}}',
+				trailingslashit( DOUBLESCALE_PLUGIN_URL ) . 'assets/images/',
+				$background_image
+			);
+		}
 
 		// Process background image through merge tags if present
 		if ( ! empty( $background_image ) && $contact ) {
@@ -262,8 +288,12 @@ class EmailRenderer {
 			/* Font inheritance */
 			* { font-family: Arial, sans-serif; }
 			
-			/* Link styles */
-			a { text-decoration: none; }
+			/* Decoration lives only on .ds-text-link. Gmail underlines every
+			   <a> by default — none !important on `a` cancels that extra line
+			   without touching button size/color. */
+			a { ' . $this->get_link_css_declarations( false, 'none' ) . ' }
+			a { text-decoration: none !important; }
+			.ds-text-link { ' . $this->get_link_css_declarations( true ) . ' }
 
 			/* Fallback media query for clients that support it */
 			@media only screen and (max-width: ' . $mobile_breakpoint . 'px) {
@@ -491,6 +521,13 @@ class EmailRenderer {
 		$section_margin = '';
 		if ( isset( $section['styles'] ) ) {
 			foreach ( $section['styles'] as $property => $value ) {
+				if ( is_string( $value ) && false !== strpos( $value, '{{ASSETS_URL}}' ) && defined( 'DOUBLESCALE_PLUGIN_URL' ) ) {
+					$value = str_replace(
+						'{{ASSETS_URL}}',
+						trailingslashit( DOUBLESCALE_PLUGIN_URL ) . 'assets/images/',
+						$value
+					);
+				}
 				$css_property = $this->convert_camel_to_kebab( $property );
 				if ( 'margin' === $css_property ) {
 					$section_margin = $value;
@@ -515,9 +552,12 @@ class EmailRenderer {
 		unset( $section_styles['padding'] );
 		$section_style_string = $this->build_style_string( $section_styles );
 
-		// Get canvas width; content width is reduced by horizontal padding
+		// Get canvas width; content width is reduced by horizontal padding AND
+		// margin. The margin insets the whole section: columns sized without it
+		// overflow the room they get, and email clients wrap the last one below.
 		$canvas_width        = isset( $this->canvas_width ) ? $this->canvas_width : 900;
-		$content_width       = max( 200, $canvas_width - $padding_px['left'] - $padding_px['right'] );
+		$margin_px           = $this->parse_margin_to_px( $section_margin );
+		$content_width       = max( 200, $canvas_width - $padding_px['left'] - $padding_px['right'] - $margin_px['left'] - $margin_px['right'] );
 		$this->content_width = $content_width;
 
 		// Start section — wrap with a div for margin if needed
@@ -589,7 +629,10 @@ class EmailRenderer {
 					$mso_bg_style = $col_parsed['bg_style'];
 
 					$html .= '<!--[if mso]>';
-					$html .= '<td width="' . $pixel_width . '" valign="' . esc_attr( $mso_valign ) . '"' . $mso_bgcolor . ' style="' . esc_attr( $mso_bg_style ) . '">';
+					// Outlook draws cell borders but ignores the radius.
+					$mso_border = $col_parsed['border'];
+					unset( $mso_border['border-radius'] );
+					$html .= '<td width="' . $pixel_width . '" valign="' . esc_attr( $mso_valign ) . '"' . $mso_bgcolor . ' style="' . esc_attr( trim( $mso_bg_style . ' ' . $this->build_style_string( $mso_border ) ) ) . '">';
 					$html .= '<![endif]-->';
 
 					// Column wrapper: visible to ALL clients
@@ -607,6 +650,14 @@ class EmailRenderer {
 						$container_styles['background-repeat']   = $col_parsed['bg_repeat'];
 						$container_styles['background-size']     = $col_parsed['bg_size'];
 						$container_styles['background-position'] = $col_parsed['bg_position'];
+					}
+					if ( ! empty( $col_parsed['border'] ) ) {
+						// Border inside the column width so columns still fit one row.
+						$container_styles['box-sizing'] = 'border-box';
+						$container_styles               = array_merge( $container_styles, $col_parsed['border'] );
+						if ( ! empty( $col_parsed['border']['border-radius'] ) ) {
+							$container_styles['overflow'] = 'hidden';
+						}
 					}
 					$container_style_str = $this->build_style_string( $container_styles );
 					$bgcolor_attr        = ! empty( $col_parsed['bg_color'] ) ? ' bgcolor="' . esc_attr( $col_parsed['bg_color'] ) . '"' : '';
@@ -777,6 +828,27 @@ class EmailRenderer {
 	}
 
 	/**
+	 * Parse a margin string to pixels. Like padding, but "auto" and negative
+	 * values take no room, so they count as 0.
+	 *
+	 * @param string $margin Margin CSS value.
+	 * @return array{top:int,right:int,bottom:int,left:int}
+	 */
+	private function parse_margin_to_px( $margin ) {
+		if ( empty( $margin ) ) {
+			return $this->parse_padding_to_px( '' );
+		}
+		$parts = preg_split( '/\s+/', trim( (string) $margin ), 4 );
+		$parts = array_map(
+			static function ( $p ) {
+				return ( false !== strpos( $p, '-' ) || ! preg_match( '/^\d+(\.\d+)?(px)?$/', $p ) ) ? '0px' : $p;
+			},
+			$parts
+		);
+		return $this->parse_padding_to_px( implode( ' ', $parts ) );
+	}
+
+	/**
 	 * Parse padding string (e.g. "40px 32px 0px 32px") to pixel values
 	 *
 	 * @param string $padding Padding CSS value
@@ -859,6 +931,74 @@ class EmailRenderer {
 	}
 
 	/**
+	 * Default theme link settings (matches the builder store).
+	 *
+	 * @return array
+	 */
+	public function get_default_link_settings(): array {
+		return array(
+			'font'           => 'Arial, sans-serif',
+			'size'           => 16,
+			'letterSpacing'  => '0px',
+			'color'          => '#458DC7',
+			'bold'           => false,
+			'italic'         => false,
+			'underline'      => true,
+			'strikethrough'  => false,
+		);
+	}
+
+	/**
+	 * Theme link settings for text-block links.
+	 *
+	 * @return array
+	 */
+	public function get_link_settings(): array {
+		return wp_parse_args( $this->link_settings, $this->get_default_link_settings() );
+	}
+
+	/**
+	 * CSS declarations for theme links (no trailing semicolon).
+	 *
+	 * @param bool $important When true, each declaration ends with !important.
+	 *                        Use only on .ds-text-link (not bare `a`) so Gmail
+	 *                        keeps size/color without restyling buttons.
+	 * @return string
+	 */
+	public function get_link_css_declarations( bool $important = false, ?string $decoration = null ): string {
+		$settings = $this->get_link_settings();
+		if ( null === $decoration ) {
+			$parts = array();
+			if ( ! empty( $settings['underline'] ) ) {
+				$parts[] = 'underline';
+			}
+			if ( ! empty( $settings['strikethrough'] ) ) {
+				$parts[] = 'line-through';
+			}
+			$decoration = ! empty( $parts ) ? implode( ' ', $parts ) : 'none';
+		}
+		$bang = $important ? ' !important' : '';
+
+		return sprintf(
+			'font-family: %s%s; font-size: %spx%s; letter-spacing: %s%s; color: %s%s; font-weight: %s%s; font-style: %s%s; text-decoration: %s%s;',
+			esc_attr( (string) $settings['font'] ),
+			$bang,
+			(int) $settings['size'],
+			$bang,
+			esc_attr( (string) $settings['letterSpacing'] ),
+			$bang,
+			esc_attr( (string) $settings['color'] ),
+			$bang,
+			! empty( $settings['bold'] ) ? 'bold' : 'normal',
+			$bang,
+			! empty( $settings['italic'] ) ? 'italic' : 'normal',
+			$bang,
+			esc_attr( $decoration ),
+			$bang
+		);
+	}
+
+	/**
 	 * Render template with tracking context
 	 * Convenience method that automatically sets tracking context and renders
 	 *
@@ -907,6 +1047,7 @@ class EmailRenderer {
 			'bg_position'    => 'center',
 			'vertical_align' => 'top',
 			'margin'         => '',
+			'border'         => array(),
 		);
 
 		if ( empty( $column['styles'] ) || ! is_array( $column['styles'] ) ) {
@@ -955,6 +1096,14 @@ class EmailRenderer {
 				case 'background-position':
 					$result['bg_position'] = $value;
 					$bg_parts[]            = "background-position:{$value};";
+					break;
+				// Per-side borders and corner radius, as the Layout Settings write them.
+				case 'border-top':
+				case 'border-right':
+				case 'border-bottom':
+				case 'border-left':
+				case 'border-radius':
+					$result['border'][ $css ] = $value;
 					break;
 			}
 		}

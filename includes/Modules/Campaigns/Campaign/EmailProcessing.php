@@ -24,6 +24,7 @@ use DoubleScale\Core\Utils\Utils;
 use DoubleScale\Modules\Campaigns\Abstracts\AbstractCampaignProcessing;
 use DoubleScale\Modules\Emails\BulkEmailSender;
 use DoubleScale\Modules\Emails\CurlMultiEmailSender;
+use DoubleScale\Modules\Emails\EmailAttachmentResolver;
 use DoubleScale\Modules\Emails\Emails;
 use DoubleScale\Modules\Emails\EmailTrackingHelper;
 use DoubleScale\Modules\Campaigns\Pipeline\CampaignProcessingPipeline;
@@ -94,6 +95,11 @@ class EmailProcessing extends AbstractCampaignProcessing {
 			return $this->use_bulk_sending;
 		}
 
+		if ( $this->campaign_has_attachments( $campaign ) ) {
+			$this->use_bulk_sending = false;
+			return false;
+		}
+
 		// Bulk batch class must be present (bundled with CRM).
 		if ( ! class_exists( '\DoubleScale\Modules\Emails\BulkEmailSender' ) ) {
 			$this->use_bulk_sending = false;
@@ -144,6 +150,11 @@ class EmailProcessing extends AbstractCampaignProcessing {
 			return $this->use_curl_multi_sending;
 		}
 
+		if ( $this->campaign_has_attachments( $campaign ) ) {
+			$this->use_curl_multi_sending = false;
+			return false;
+		}
+
 		// Curl multi batch class must be present (bundled with CRM).
 		if ( ! class_exists( '\DoubleScale\Modules\Emails\CurlMultiEmailSender' ) ) {
 			$this->use_curl_multi_sending = false;
@@ -190,14 +201,7 @@ class EmailProcessing extends AbstractCampaignProcessing {
 	 * @return string|null From email address or null if not set
 	 */
 	protected function get_campaign_from_email( CampaignModel $campaign ) {
-		$template_ids = $campaign->get_template_ids();
-
-		if ( empty( $template_ids ) ) {
-			return null;
-		}
-
-		$template_id = reset( $template_ids );
-		$template    = TemplateModel::find( $template_id );
+		$template = $this->get_campaign_template( $campaign );
 
 		if ( ! $template ) {
 			return null;
@@ -206,6 +210,36 @@ class EmailProcessing extends AbstractCampaignProcessing {
 		$from_email = $template->get_setting( 'from_email' );
 
 		return $from_email ?: null;
+	}
+
+	/**
+	 * Get the primary email template for a campaign.
+	 *
+	 * @param CampaignModel $campaign Campaign model.
+	 * @return TemplateModel|null
+	 */
+	protected function get_campaign_template( CampaignModel $campaign ) {
+		$template_ids = $campaign->get_template_ids();
+
+		if ( empty( $template_ids ) ) {
+			return null;
+		}
+
+		$template_id = reset( $template_ids );
+
+		return TemplateModel::find( $template_id );
+	}
+
+	/**
+	 * Whether the campaign's email template includes file attachments.
+	 *
+	 * @param CampaignModel $campaign Campaign model.
+	 * @return bool
+	 */
+	protected function campaign_has_attachments( CampaignModel $campaign ) {
+		return EmailAttachmentResolver::template_has_attachments(
+			$this->get_campaign_template( $campaign )
+		);
 	}
 
 	/**
@@ -306,7 +340,7 @@ class EmailProcessing extends AbstractCampaignProcessing {
 	 *
 	 * @param CampaignModel                            $campaign Campaign model
 	 * @param TemplateModel                            $template Template model
-	 * @param \Illuminate\Database\Eloquent\Collection $contacts Collection of contacts
+	 * @param \DoubleScale\Vendor\Illuminate\Database\Eloquent\Collection $contacts Collection of contacts
 	 *
 	 * @return array Result array
 	 */
@@ -317,7 +351,7 @@ class EmailProcessing extends AbstractCampaignProcessing {
 		// Include the (raw) footer so its merge tags (e.g. {{contact:unsubscribe_link}})
 		// are registered as recipient variables. Without this the footer link is
 		// injected after key extraction and the mailer substitutes it with an empty value.
-		$content          = $subject . ' ' . $body . ' ' . $this->get_raw_footer_content();
+		$content          = $subject . ' ' . $body . ' ' . $this->get_raw_footer_content( $body );
 
 		// Extract merge tags from content
 		$merge_tag_keys = MergeTagsManager::instance()->extract_merge_tag_keys( $content );
@@ -357,7 +391,7 @@ class EmailProcessing extends AbstractCampaignProcessing {
 	 *
 	 * @param CampaignModel                            $campaign        Campaign model
 	 * @param TemplateModel                            $template        Template model
-	 * @param \Illuminate\Database\Eloquent\Collection $contacts        Collection of contacts
+	 * @param \DoubleScale\Vendor\Illuminate\Database\Eloquent\Collection $contacts        Collection of contacts
 	 * @param string                                   $subject         Email subject
 	 * @param string                                   $body            Template body
 	 * @param array                                    $merge_tag_keys  Merge tag keys
@@ -420,19 +454,10 @@ class EmailProcessing extends AbstractCampaignProcessing {
 			// Get recipient variables with tracking pixel URL
 			$variables = MergeTagsManager::instance()->get_merge_tag_values_for_keys_slug_only( $merge_tag_keys, $contact );
 
-			// Add tracking pixel URL for this contact
-			$variables['tracking_pixel'] = home_url( '?doublescale=email_open&hash_key=' . $tracking->hash_key );
-
-			// Add unsubscribe URL
-			$variables['unsubscribe_url'] = add_query_arg(
-				array(
-					'doublescale' => 'email_unsubscribe',
-					'hash_key'    => $tracking->hash_key,
-				),
-				home_url()
+			$recipient_variables[ $email ] = array_merge(
+				$variables,
+				EmailTrackingHelper::bulk_tracking_recipient_variables( $tracking )
 			);
-
-			$recipient_variables[ $email ] = $variables;
 		}
 
 		// If no valid recipients, return early
@@ -455,7 +480,7 @@ class EmailProcessing extends AbstractCampaignProcessing {
 		$body = $this->render_builder_content_for_bulk( $body );
 
 		// Get footer content (with merge tags - will be processed per contact)
-		$footer = $this->get_curl_multi_footer_content();
+		$footer = $this->get_curl_multi_footer_content( $body );
 
 		// Inject footer into body
 		if ( strpos( $body, '</body>' ) !== false ) {
@@ -472,6 +497,9 @@ class EmailProcessing extends AbstractCampaignProcessing {
 			$body .= $tracking_pixel;
 		}
 
+		$body = EmailTrackingHelper::inject_link_trigger_track_id_placeholder( $body );
+		$body = EmailTrackingHelper::inject_bulk_click_tracking( $body, $template );
+
 		// Prepare batch data
 		$batch_data = array(
 			'subject'             => $subject,
@@ -483,6 +511,7 @@ class EmailProcessing extends AbstractCampaignProcessing {
 			'recipient_variables' => $recipient_variables,
 			'campaign_id'         => $campaign->id,
 			'tags'                => array( 'doublescale', 'campaign-' . $campaign->id ),
+			'max_per_second'      => $this->get_max_per_second(),
 		);
 
 		// Send via cURL Multi
@@ -523,6 +552,7 @@ class EmailProcessing extends AbstractCampaignProcessing {
 		$failed      = $result['failed'] ?? array();
 		$message_ids = $result['message_ids'] ?? array();
 
+		$delivered = 0;
 		foreach ( $tracking_records as $email => $tracking ) {
 			if ( isset( $failed[ $email ] ) ) {
 				$tracking->status = TrackingStatus::FAILED;
@@ -530,9 +560,11 @@ class EmailProcessing extends AbstractCampaignProcessing {
 				$tracking->status      = TrackingStatus::SENT;
 				$tracking->sent_at     = current_time( 'mysql', true );
 				$tracking->external_id = $message_ids[ $email ] ?? '';
+				++$delivered;
 			}
 			$tracking->save();
 		}
+		$this->count_sent( $delivered );
 
 		doublescale_get_logger()->info(
 			__( 'Curl Multi email batch completed', 'doublescale' ),
@@ -562,7 +594,7 @@ class EmailProcessing extends AbstractCampaignProcessing {
 	 *
 	 * @param CampaignModel                            $campaign        Campaign model
 	 * @param TemplateModel                            $template        Template model
-	 * @param \Illuminate\Database\Eloquent\Collection $contacts        Collection of contacts
+	 * @param \DoubleScale\Vendor\Illuminate\Database\Eloquent\Collection $contacts        Collection of contacts
 	 * @param string                                   $subject         Email subject
 	 * @param string                                   $body            Template body (JSON)
 	 * @param array                                    $merge_tag_keys  Merge tag keys
@@ -746,26 +778,17 @@ class EmailProcessing extends AbstractCampaignProcessing {
 			// Get recipient variables with tracking info
 			$variables = MergeTagsManager::instance()->get_merge_tag_values_for_keys_slug_only( $merge_tag_keys, $contact );
 
-			// Add tracking pixel URL for this contact
-			$variables['tracking_pixel'] = home_url( '?doublescale=email_open&hash_key=' . $tracking->hash_key );
-
-			// Add unsubscribe URL
-			$variables['unsubscribe_url'] = add_query_arg(
-				array(
-					'doublescale' => 'email_unsubscribe',
-					'hash_key'    => $tracking->hash_key,
-				),
-				home_url()
+			$recipient_variables[ $email ] = array_merge(
+				$variables,
+				EmailTrackingHelper::bulk_tracking_recipient_variables( $tracking )
 			);
-
-			$recipient_variables[ $email ] = $variables;
 		}
 
 		// Render body with specific section IDs
 		$rendered_body = $this->render_builder_content_for_bulk_with_sections( $body, $section_ids );
 
 		// Get footer content
-		$footer = $this->get_curl_multi_footer_content();
+		$footer = $this->get_curl_multi_footer_content( $rendered_body );
 
 		// Inject footer into body
 		if ( strpos( $rendered_body, '</body>' ) !== false ) {
@@ -782,6 +805,9 @@ class EmailProcessing extends AbstractCampaignProcessing {
 			$rendered_body .= $tracking_pixel;
 		}
 
+		$rendered_body = EmailTrackingHelper::inject_link_trigger_track_id_placeholder( $rendered_body );
+		$rendered_body = EmailTrackingHelper::inject_bulk_click_tracking( $rendered_body, $template );
+
 		// Prepare batch data
 		$batch_data = array(
 			'subject'             => $subject,
@@ -793,6 +819,7 @@ class EmailProcessing extends AbstractCampaignProcessing {
 			'recipient_variables' => $recipient_variables,
 			'campaign_id'         => $campaign->id,
 			'tags'                => array( 'doublescale', 'campaign-' . $campaign->id ),
+			'max_per_second'      => $this->get_max_per_second(),
 		);
 
 		// Send via cURL Multi
@@ -820,6 +847,7 @@ class EmailProcessing extends AbstractCampaignProcessing {
 		$failed      = $result['failed'] ?? array();
 		$message_ids = $result['message_ids'] ?? array();
 
+		$delivered = 0;
 		foreach ( $tracking_records as $email => $tracking ) {
 			if ( isset( $failed[ $email ] ) ) {
 				$tracking->status = TrackingStatus::FAILED;
@@ -827,9 +855,11 @@ class EmailProcessing extends AbstractCampaignProcessing {
 				$tracking->status      = TrackingStatus::SENT;
 				$tracking->sent_at     = current_time( 'mysql', true );
 				$tracking->external_id = $message_ids[ $email ] ?? '';
+				++$delivered;
 			}
 			$tracking->save();
 		}
+		$this->count_sent( $delivered );
 
 		return array(
 			'success'     => empty( $failed ),
@@ -849,21 +879,9 @@ class EmailProcessing extends AbstractCampaignProcessing {
 	 *
 	 * @return string Footer HTML with merge tag placeholders
 	 */
-	protected function get_curl_multi_footer_content() {
-		// Get footer from settings
-		if ( ! empty( $this->settings['email_footer'] ) ) {
-			$footer = $this->settings['email_footer'];
-		} else {
-			$global_settings = \DoubleScale\Core\Settings\Settings::get( 'email', array() );
-			if ( ! empty( $global_settings['email_footer'] ) ) {
-				$footer = $global_settings['email_footer'];
-			} else {
-				$footer = EmailTrackingHelper::get_default_footer();
-			}
-		}
-
+	protected function get_curl_multi_footer_content( $body = '' ) {
 		// Keep merge tags as-is for curl multi (they will be processed per contact)
-		return $footer;
+		return EmailTrackingHelper::resolve_footer( $body, $this->settings['email_footer'] ?? null );
 	}
 
 	/**
@@ -879,7 +897,7 @@ class EmailProcessing extends AbstractCampaignProcessing {
 	 *
 	 * @param CampaignModel                            $campaign Campaign model
 	 * @param TemplateModel                            $template Template model
-	 * @param \Illuminate\Database\Eloquent\Collection $contacts Collection of contacts
+	 * @param \DoubleScale\Vendor\Illuminate\Database\Eloquent\Collection $contacts Collection of contacts
 	 *
 	 * @return array Result array
 	 */
@@ -890,7 +908,7 @@ class EmailProcessing extends AbstractCampaignProcessing {
 		// Include the (raw) footer so its merge tags (e.g. {{contact:unsubscribe_link}})
 		// are registered as recipient variables. Without this the footer link is
 		// injected after key extraction and the mailer substitutes it with an empty value.
-		$content          = $subject . ' ' . $body . ' ' . $this->get_raw_footer_content();
+		$content          = $subject . ' ' . $body . ' ' . $this->get_raw_footer_content( $body );
 
 		// Extract merge tags from content
 		$merge_tag_keys = MergeTagsManager::instance()->extract_merge_tag_keys( $content );
@@ -1039,7 +1057,7 @@ class EmailProcessing extends AbstractCampaignProcessing {
 	 *
 	 * @param CampaignModel                            $campaign        Campaign model
 	 * @param TemplateModel                            $template        Template model
-	 * @param \Illuminate\Database\Eloquent\Collection $contacts        Collection of contacts
+	 * @param \DoubleScale\Vendor\Illuminate\Database\Eloquent\Collection $contacts        Collection of contacts
 	 * @param string                                   $subject         Email subject
 	 * @param string                                   $body            Template body (JSON)
 	 * @param array                                    $merge_tag_keys  Merge tag keys
@@ -1246,14 +1264,19 @@ class EmailProcessing extends AbstractCampaignProcessing {
 			}
 
 			// Get recipient variables for this contact
-			$recipient_variables[ $email ] = MergeTagsManager::instance()->get_merge_tag_values_for_keys_slug_only( $merge_tag_keys, $contact );
+			$recipient_variables[ $email ] = array_merge(
+				MergeTagsManager::instance()->get_merge_tag_values_for_keys_slug_only( $merge_tag_keys, $contact ),
+				EmailTrackingHelper::bulk_tracking_recipient_variables( $tracking )
+			);
 		}
+
+		$from_email = $this->get_bulk_from_email( $template );
 
 		// Render body with specific section IDs
 		$rendered_body = $this->render_builder_content_for_bulk_with_sections( $body, $section_ids );
 
 		// Get footer content
-		$footer = $this->get_bulk_footer_content();
+		$footer = $this->get_bulk_footer_content( $rendered_body, $from_email );
 
 		// Inject footer into body
 		if ( strpos( $rendered_body, '</body>' ) !== false ) {
@@ -1262,24 +1285,24 @@ class EmailProcessing extends AbstractCampaignProcessing {
 			$rendered_body .= $footer;
 		}
 
-		// Convert Plugin merge tags to mailer-specific recipient variables
-		$converted_subject = \DoubleScale\Modules\Emails\BulkEmailSender::convert_merge_tags_to_recipient_variables( $subject );
-		$converted_body    = \DoubleScale\Modules\Emails\BulkEmailSender::convert_merge_tags_to_recipient_variables( $rendered_body );
-
-		// Add tracking pixel
-		$tracking_pixel_tag = \DoubleScale\Modules\Emails\BulkEmailSender::convert_merge_tags_to_recipient_variables( '{{tracking:tracking_pixel}}' );
-		$tracking_pixel     = '<img src="' . $tracking_pixel_tag . '" width="1" height="1" style="width:1px;height:1px;" alt="" />';
-		if ( strpos( $converted_body, '</body>' ) !== false ) {
-			$converted_body = str_replace( '</body>', $tracking_pixel . '</body>', $converted_body );
+		$rendered_body  = EmailTrackingHelper::inject_link_trigger_track_id_placeholder( $rendered_body );
+		$rendered_body  = EmailTrackingHelper::inject_bulk_click_tracking( $rendered_body, $template );
+		$tracking_pixel = '<img src="{{tracking:tracking_pixel}}" width="1" height="1" style="width:1px;height:1px;" alt="" />';
+		if ( strpos( $rendered_body, '</body>' ) !== false ) {
+			$rendered_body = str_replace( '</body>', $tracking_pixel . '</body>', $rendered_body );
 		} else {
-			$converted_body .= $tracking_pixel;
+			$rendered_body .= $tracking_pixel;
 		}
+
+		// Convert Plugin merge tags to the recipient variables of the mailer the From routes to
+		$converted_subject = \DoubleScale\Modules\Emails\BulkEmailSender::convert_merge_tags_to_recipient_variables( $subject, $from_email );
+		$converted_body    = \DoubleScale\Modules\Emails\BulkEmailSender::convert_merge_tags_to_recipient_variables( $rendered_body, $from_email );
 
 		// Prepare batch data
 		$batch_data = array(
 			'subject'             => $converted_subject,
 			'html'                => $converted_body,
-			'from_email'          => $template->get_setting( 'from_email' ) ?: get_option( 'admin_email' ),
+			'from_email'          => $from_email,
 			'from_name'           => $template->get_setting( 'from_name' ) ?: get_bloginfo( 'name' ),
 			'reply_to'            => $template->get_setting( 'reply_to' ) ?: '',
 			'recipients'          => $recipients,
@@ -1328,6 +1351,7 @@ class EmailProcessing extends AbstractCampaignProcessing {
 			$tracking->external_id = $message_id;
 			$tracking->save();
 		}
+		$this->count_sent( count( $tracking_records ) );
 
 		return array(
 			'success'    => true,
@@ -1343,7 +1367,7 @@ class EmailProcessing extends AbstractCampaignProcessing {
 	 *
 	 * @param CampaignModel                            $campaign        Campaign model
 	 * @param TemplateModel                            $template        Template model
-	 * @param \Illuminate\Database\Eloquent\Collection $contacts        Collection of contacts
+	 * @param \DoubleScale\Vendor\Illuminate\Database\Eloquent\Collection $contacts        Collection of contacts
 	 * @param string                                   $subject         Email subject
 	 * @param string                                   $body            Template body
 	 * @param array                                    $merge_tag_keys  Merge tag keys
@@ -1402,7 +1426,10 @@ class EmailProcessing extends AbstractCampaignProcessing {
 				$merge_tag_keys,
 				$contact
 			);
-			$recipient_variables[ $email ] = MergeTagsManager::instance()->get_merge_tag_values_for_keys_slug_only( $merge_tag_keys, $contact );
+			$recipient_variables[ $email ] = array_merge(
+				MergeTagsManager::instance()->get_merge_tag_values_for_keys_slug_only( $merge_tag_keys, $contact ),
+				EmailTrackingHelper::bulk_tracking_recipient_variables( $tracking )
+			);
 		}
 
 		// If no valid recipients, return early
@@ -1421,11 +1448,13 @@ class EmailProcessing extends AbstractCampaignProcessing {
 			);
 		}
 
+		$from_email = $this->get_bulk_from_email( $template );
+
 		// Render builder content if needed (without personalization - that's handled by recipient variables)
 		$body = $this->render_builder_content_for_bulk( $body ); // to return html without change format
 
 		// Get footer content
-		$footer = $this->get_bulk_footer_content(); // to return html with convert merge tags format to mailer format
+		$footer = $this->get_bulk_footer_content( $body, $from_email ); // to return html with convert merge tags format to mailer format
 
 		// Inject footer into body (for builder emails)
 		if ( strpos( $body, '</body>' ) !== false ) {
@@ -1434,24 +1463,25 @@ class EmailProcessing extends AbstractCampaignProcessing {
 			$body .= $footer;
 		}
 
-		// Convert Plugin merge tags to mailer-specific recipient variables
-		$subject = \DoubleScale\Modules\Emails\BulkEmailSender::convert_merge_tags_to_recipient_variables( $subject );
-		$body    = \DoubleScale\Modules\Emails\BulkEmailSender::convert_merge_tags_to_recipient_variables( $body );
-
-		// Add tracking pixel using recipient variable (mailer-specific format)
-		$tracking_pixel_tag = \DoubleScale\Modules\Emails\BulkEmailSender::convert_merge_tags_to_recipient_variables( '{{tracking:tracking_pixel}}' );
-		$tracking_pixel     = '<img src="' . $tracking_pixel_tag . '" width="1" height="1" style="width:1px;height:1px;" alt="" />';
+		// Link-trigger track-id + click tracking + open pixel use {{tracking:*}} placeholders (converted below).
+		$body = EmailTrackingHelper::inject_link_trigger_track_id_placeholder( $body );
+		$body = EmailTrackingHelper::inject_bulk_click_tracking( $body, $template );
+		$tracking_pixel = '<img src="{{tracking:tracking_pixel}}" width="1" height="1" style="width:1px;height:1px;" alt="" />';
 		if ( strpos( $body, '</body>' ) !== false ) {
 			$body = str_replace( '</body>', $tracking_pixel . '</body>', $body );
 		} else {
 			$body .= $tracking_pixel;
 		}
 
+		// Convert Plugin merge tags to the recipient variables of the mailer the From routes to
+		$subject = \DoubleScale\Modules\Emails\BulkEmailSender::convert_merge_tags_to_recipient_variables( $subject, $from_email );
+		$body    = \DoubleScale\Modules\Emails\BulkEmailSender::convert_merge_tags_to_recipient_variables( $body, $from_email );
+
 		// Prepare batch data
 		$batch_data = array(
 			'subject'             => $subject,
 			'html'                => $body,
-			'from_email'          => $template->get_setting( 'from_email' ) ?: get_option( 'admin_email' ),
+			'from_email'          => $from_email,
 			'from_name'           => $template->get_setting( 'from_name' ) ?: get_bloginfo( 'name' ),
 			'reply_to'            => $template->get_setting( 'reply_to' ) ?: '',
 			'recipients'          => $recipients,
@@ -1501,6 +1531,7 @@ class EmailProcessing extends AbstractCampaignProcessing {
 			$tracking->external_id = $message_id;
 			$tracking->save();
 		}
+		$this->count_sent( count( $tracking_records ) );
 
 		doublescale_get_logger()->info(
 			__( 'Bulk email batch sent successfully', 'doublescale' ),
@@ -1628,9 +1659,25 @@ class EmailProcessing extends AbstractCampaignProcessing {
 	 *
 	 * @return string Footer HTML with recipient variable placeholders
 	 */
-	protected function get_bulk_footer_content() {
+	protected function get_bulk_footer_content( $body = '', $from_email = null ) {
 		// Convert merge tags to mailer-specific format
-		return \DoubleScale\Modules\Emails\BulkEmailSender::convert_merge_tags_to_recipient_variables( $this->get_raw_footer_content() );
+		return \DoubleScale\Modules\Emails\BulkEmailSender::convert_merge_tags_to_recipient_variables(
+			EmailTrackingHelper::resolve_footer( $body, $this->settings['email_footer'] ?? null ),
+			$from_email
+		);
+	}
+
+	/**
+	 * From email a bulk batch is sent with — the address the SMTP module routes by.
+	 *
+	 * Merge-tag conversion must use the same address, or it converts for the
+	 * Default connection's mailer while the batch goes out through another.
+	 *
+	 * @param TemplateModel $template Campaign template.
+	 * @return string
+	 */
+	protected function get_bulk_from_email( TemplateModel $template ) {
+		return $template->get_setting( 'from_email' ) ?: get_option( 'admin_email' );
 	}
 
 	/**
@@ -1644,17 +1691,8 @@ class EmailProcessing extends AbstractCampaignProcessing {
 	 *
 	 * @return string Raw footer HTML with merge tags intact.
 	 */
-	protected function get_raw_footer_content() {
-		if ( ! empty( $this->settings['email_footer'] ) ) {
-			return $this->settings['email_footer'];
-		}
-
-		$global_settings = \DoubleScale\Core\Settings\Settings::get( 'email', array() );
-		if ( ! empty( $global_settings['email_footer'] ) ) {
-			return $global_settings['email_footer'];
-		}
-
-		return EmailTrackingHelper::get_default_footer();
+	protected function get_raw_footer_content( $body = '' ) {
+		return EmailTrackingHelper::resolve_footer( $body, $this->settings['email_footer'] ?? null );
 	}
 
 	/**
@@ -1665,7 +1703,7 @@ class EmailProcessing extends AbstractCampaignProcessing {
 	 *
 	 * @since 1.0.0
 	 *
-	 * @param \Illuminate\Database\Eloquent\Collection $contacts Contacts collection
+	 * @param \DoubleScale\Vendor\Illuminate\Database\Eloquent\Collection $contacts Contacts collection
 	 * @param string                                   $body     Template body (JSON)
 	 *
 	 * @return void
@@ -1749,7 +1787,7 @@ class EmailProcessing extends AbstractCampaignProcessing {
 		// Include the (raw) footer so footer-only merge tags (e.g. {{contact:unsubscribe_link}})
 		// are captured into stored values and resolve correctly in historical/preview renders.
 		if ( is_null( $this->template_merge_tag_keys ) ) {
-			$combined_content              = $subject . ' ' . $message . ' ' . $this->get_raw_footer_content();
+			$combined_content              = $subject . ' ' . $message . ' ' . $this->get_raw_footer_content( $message );
 			$this->template_merge_tag_keys = MergeTagsManager::instance()->extract_merge_tag_keys( $combined_content );
 		}
 
@@ -1836,22 +1874,11 @@ class EmailProcessing extends AbstractCampaignProcessing {
 			return '';
 		}
 
-		// Get footer content (respecting settings hierarchy)
-		if ( ! empty( $this->settings['email_footer'] ) ) {
-			$email_footer  = $this->settings['email_footer'];
-			$footer_source = 'campaign_settings';
-		} else {
-			$global_settings = \DoubleScale\Core\Settings\Settings::get( 'email', array() );
-			// Check if global setting has non-empty footer.
-			if ( ! empty( $global_settings['email_footer'] ) ) {
-				$email_footer  = $global_settings['email_footer'];
-				$footer_source = 'global_settings';
-			} else {
-				// Use default footer if campaign and global settings are both empty.
-				$email_footer  = EmailTrackingHelper::get_default_footer();
-				$footer_source = 'default';
-			}
-		}
+		// Footer decision lives in one place for every send path.
+		$email_footer  = EmailTrackingHelper::resolve_footer( $message, $this->settings['email_footer'] ?? null );
+		$footer_source = '' === $email_footer ? 'body_has_unsubscribe'
+			: ( $email_footer === EmailTrackingHelper::get_default_footer() ? 'default' : ( ! empty( $this->settings['email_footer'] ) ? 'campaign_settings' : 'global_settings' ) );
+		$global_settings = \DoubleScale\Core\Settings\Settings::get( 'email', array() );
 
 		// Add tracking pixel to footer
 		$tracking_pixel = sprintf(
@@ -1870,9 +1897,10 @@ class EmailProcessing extends AbstractCampaignProcessing {
 				'footer_length'             => strlen( $footer_html ),
 				'email_footer_length'       => strlen( $email_footer ),
 				'has_unsubscribe_merge_tag' => ( strpos( $email_footer, '{{contact:unsubscribe_link}}' ) !== false ),
+				'body_has_unsubscribe'      => ( 'body_has_unsubscribe' === $footer_source ),
 				'campaign_settings_empty'   => empty( $this->settings['email_footer'] ),
-				'global_settings_empty'     => empty( $global_settings['email_footer'] ),
-				'email_footer_preview'      => substr( $email_footer, 0, 100 ),
+				'global_settings_empty'     => empty( $global_settings['email_footer'] ?? '' ),
+				'email_footer_preview'      => mb_substr( $email_footer, 0, 100 ),
 			)
 		);
 
@@ -1890,11 +1918,47 @@ class EmailProcessing extends AbstractCampaignProcessing {
 	 * @param callable(): T $callback Operation that triggers wp_mail / SMTP send + log.
 	 * @return T
 	 */
-	protected function with_smtp_campaign_log_context( CampaignModel $campaign, callable $callback ) {
+	protected function with_smtp_campaign_log_context( CampaignModel $campaign, callable $callback, ?CommunicationTrackingModel $tracking = null ) {
+		return $this->with_smtp_log_context( CampaignEmailLogSource::for_campaign( $campaign ), $callback, $tracking );
+	}
+
+	/**
+	 * Merge CRM deep-link info into the SMTP email log for a tracked send.
+	 *
+	 * Automations send through this same pipeline with a throw-away campaign
+	 * that has no database row, so the tracking record identifies the source.
+	 *
+	 * @template T
+	 * @param CommunicationTrackingModel $tracking Tracking record for this send.
+	 * @param callable(): T              $callback Operation that triggers wp_mail / SMTP send + log.
+	 * @return T
+	 */
+	protected function with_smtp_tracking_log_context( CommunicationTrackingModel $tracking, callable $callback ) {
+		return $this->with_smtp_log_context( CampaignEmailLogSource::for_tracking( $tracking ), $callback, $tracking );
+	}
+
+	/**
+	 * Push email log context for the duration of a send.
+	 *
+	 * @template T
+	 * @param array<string, mixed>            $context  crm_source fragment (may be empty).
+	 * @param callable(): T                   $callback Operation that triggers wp_mail / SMTP send + log.
+	 * @param CommunicationTrackingModel|null $tracking Tracking record, when the send has one.
+	 * @return T
+	 */
+	private function with_smtp_log_context( array $context, callable $callback, ?CommunicationTrackingModel $tracking = null ) {
 		if ( ! class_exists( EmailLogContext::class ) ) {
 			return $callback();
 		}
-		EmailLogContext::push( CampaignEmailLogSource::for_campaign( $campaign ) );
+		if ( $tracking && $tracking->id ) {
+			// Lets the SMTP log store a reference to this send instead of the
+			// rendered body (see EmailLogHandler::add()).
+			$context['tracking_id'] = (int) $tracking->id;
+		}
+		if ( ! $context ) {
+			return $callback();
+		}
+		EmailLogContext::push( $context );
 		try {
 			return $callback();
 		} finally {
@@ -1990,25 +2054,22 @@ class EmailProcessing extends AbstractCampaignProcessing {
 				home_url()
 			);
 
-			$campaign_for_log = $campaign_message->get_campaign();
-			if ( $campaign_for_log && class_exists( EmailLogContext::class ) ) {
-				$result = $this->with_smtp_campaign_log_context(
-					$campaign_for_log,
-					function () use ( $emails, $contact, $message_data, $complete_message ) {
-						return $emails->send(
-							$contact->email,
-							$message_data['subject'],
-							$complete_message
-						);
-					}
-				);
-			} else {
-				$result = $emails->send(
-					$contact->email,
-					$message_data['subject'],
-					$complete_message
-				);
-			}
+			$attachment_paths = EmailAttachmentResolver::resolve_template_paths( $template );
+
+			// Campaigns, email sequences and automations all land here; the
+			// tracking record says which one, so every tracked send logs by
+			// reference instead of storing the rendered body per recipient.
+			$result = $this->with_smtp_tracking_log_context(
+				$campaign_message,
+				function () use ( $emails, $contact, $message_data, $complete_message, $attachment_paths ) {
+					return $emails->send(
+						$contact->email,
+						$message_data['subject'],
+						$complete_message,
+						$attachment_paths
+					);
+				}
+			);
 
 			// Proper result validation - prevent false positives
 			if ( is_wp_error( $result ) ) {

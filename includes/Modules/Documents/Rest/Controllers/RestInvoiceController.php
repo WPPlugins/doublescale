@@ -9,7 +9,9 @@ namespace DoubleScale\Modules\Documents\Rest\Controllers;
 
 defined( 'ABSPATH' ) || exit;
 
+use DoubleScale\Core\Scope\OwnerScope;
 use DoubleScale\Core\Abstracts\RestController;
+use DoubleScale\Core\Services\DocumentCurrency;
 use DoubleScale\Core\Constants\ActivityTypes;
 use DoubleScale\Modules\Activities\Models\ActivityModel;
 use DoubleScale\Modules\Sales\Capabilities;
@@ -20,9 +22,11 @@ use DoubleScale\Modules\Documents\Constants\InvoiceStatus;
 use DoubleScale\Modules\Documents\Constants\PaymentMode;
 use DoubleScale\Modules\Documents\Models\InvoiceModel;
 use DoubleScale\Modules\Documents\Rest\InvoiceShaper;
+use DoubleScale\Modules\Documents\Services\DocumentSectionsSanitizer;
 use DoubleScale\Modules\Documents\Services\DocumentPdf;
-use DoubleScale\Modules\Documents\Services\InvoiceNotifications;
-use DoubleScale\Modules\Documents\Services\InvoiceUrl;
+use DoubleScale\Modules\Documents\Services\DuplicateInvoice;
+use DoubleScale\Modules\Documents\Services\SendInvoice;
+use DoubleScale\Modules\Sales\Rest\SendsDocumentViaWhatsapp;
 use DoubleScale\Modules\Sales\Services\SalesNumbering;
 use DoubleScale\Modules\Sales\Services\SalesSettings;
 use WP_Error;
@@ -34,6 +38,8 @@ use WP_REST_Server;
  * RestInvoiceController class.
  */
 class RestInvoiceController extends RestController {
+
+	use SendsDocumentViaWhatsapp;
 
 	/**
 	 * @var string
@@ -76,6 +82,18 @@ class RestInvoiceController extends RestController {
 
 		register_rest_route(
 			$this->namespace,
+			'/' . $this->rest_base . '/(?P<id>[\d]+)/send-whatsapp',
+			array(
+				array(
+					'methods'             => WP_REST_Server::CREATABLE,
+					'callback'            => array( $this, 'send_item_whatsapp' ),
+					'permission_callback' => array( $this, 'update_item_permissions_check' ),
+				),
+			)
+		);
+
+		register_rest_route(
+			$this->namespace,
 			'/' . $this->rest_base . '/(?P<id>[\d]+)/pdf',
 			array(
 				array(
@@ -94,6 +112,30 @@ class RestInvoiceController extends RestController {
 					'methods'             => WP_REST_Server::READABLE,
 					'callback'            => array( $this, 'get_summary' ),
 					'permission_callback' => array( $this, 'get_items_permissions_check' ),
+				),
+			)
+		);
+
+		register_rest_route(
+			$this->namespace,
+			'/' . $this->rest_base . '/(?P<id>[\d]+)/duplicate',
+			array(
+				array(
+					'methods'             => WP_REST_Server::CREATABLE,
+					'callback'            => array( $this, 'duplicate_item' ),
+					'permission_callback' => array( $this, 'create_item_permissions_check' ),
+				),
+			)
+		);
+
+		register_rest_route(
+			$this->namespace,
+			'/' . $this->rest_base . '/(?P<id>[\d]+)/status',
+			array(
+				array(
+					'methods'             => WP_REST_Server::CREATABLE,
+					'callback'            => array( $this, 'change_status' ),
+					'permission_callback' => array( $this, 'update_item_permissions_check' ),
 				),
 			)
 		);
@@ -191,7 +233,8 @@ class RestInvoiceController extends RestController {
 
 		$data = array();
 		foreach ( $paginator->items() as $invoice ) {
-			$data[] = InvoiceShaper::shape( $invoice, true );
+			// The list never shows the payment texts: skip resolving them per row.
+			$data[] = InvoiceShaper::shape( $invoice, true, false );
 		}
 
 		return new WP_REST_Response(
@@ -219,7 +262,7 @@ class RestInvoiceController extends RestController {
 		}
 
 		$query = InvoiceModel::query();
-		if ( ! Capabilities::can_manage_all_sales() && ! Capabilities::can_assign_sales_rep() ) {
+		if ( ! Capabilities::sees_all_records() ) {
 			$query->where( 'sale_agent_user_id', get_current_user_id() );
 		}
 
@@ -228,12 +271,13 @@ class RestInvoiceController extends RestController {
 		$by_status   = array();
 
 		foreach ( $statuses as $status ) {
-			$count = (int) ( clone $query )->where( 'status', $status )->count();
-			$sum   = (float) ( clone $query )->where( 'status', $status )->sum( 'total' );
+			$count  = (int) ( clone $query )->where( 'status', $status )->count();
+			$totals = $this->sum_by_currency( clone $query, array( $status ) );
 			$by_status[ $status ] = array(
-				'count'  => $count,
-				'amount' => round( $sum, 2 ),
-				'percent' => $total_count > 0 ? round( ( $count / $total_count ) * 100, 2 ) : 0,
+				'count'              => $count,
+				'amount'             => $totals['total'],
+				'amount_by_currency' => $totals['by_currency'],
+				'percent'            => $total_count > 0 ? round( ( $count / $total_count ) * 100, 2 ) : 0,
 			);
 		}
 
@@ -267,7 +311,6 @@ class RestInvoiceController extends RestController {
 	 * @return array{total: float, by_currency: array<string, float>}
 	 */
 	private function sum_by_currency( $query, array $statuses ): array {
-		$total       = 0.0;
 		$by_currency = array();
 
 		foreach ( $query->whereIn( 'status', $statuses )->get() as $invoice ) {
@@ -276,7 +319,6 @@ class RestInvoiceController extends RestController {
 				continue;
 			}
 			$currency = \DoubleScale\Core\Settings\Settings::document_currency( $invoice->currency, $invoice->sent_at );
-			$total   += $amount;
 			if ( ! isset( $by_currency[ $currency ] ) ) {
 				$by_currency[ $currency ] = 0.0;
 			}
@@ -287,8 +329,11 @@ class RestInvoiceController extends RestController {
 			$by_currency[ $code ] = round( (float) $value, 2 );
 		}
 
+		$global = \DoubleScale\Core\Services\CurrencyResolver::global_currency();
+
 		return array(
-			'total'       => round( $total, 2 ),
+			// Scalar is the global bucket only — never add EUR to USD.
+			'total'       => $by_currency[ $global ] ?? 0.0,
 			'by_currency' => $by_currency,
 		);
 	}
@@ -331,6 +376,14 @@ class RestInvoiceController extends RestController {
 			return $payload;
 		}
 
+		// An agent limited to their own contacts can't point a document at a colleague's.
+		$contact_error = OwnerScope::contact_reference_error( (int) ( $payload['contact_id'] ?? 0 ) );
+		if ( $contact_error ) {
+			return $contact_error;
+		}
+
+		$payload['company_id'] = doublescale_record_company_id( $payload['contact_id'] ?? 0, $payload['company_id'] ?? null );
+
 		if ( ! isset( $payload['template'] ) ) {
 			$payload['template'] = DocumentTemplate::normalize(
 				SalesSettings::get( 'default_invoice_template', DocumentTemplate::DEFAULT )
@@ -350,7 +403,15 @@ class RestInvoiceController extends RestController {
 		$invoice->fill( $payload );
 		SalesNumbering::save_with_retry( $invoice );
 
-		return new WP_REST_Response( InvoiceShaper::shape( $invoice->fresh( array( 'contact', 'sale_agent', 'proposal' ) ), true ), 201 );
+		// The Eloquent wrapper does not always throw when `wpdb` rejects the
+		// INSERT (schema drift on one site leaves the table without a column,
+		// for example), so an unwritten row reaches here as a model with no id.
+		// Answer with a real error rather than letting the shaper fatal on null.
+		if ( ! $this->invoice_was_persisted( $invoice ) ) {
+			return $this->invoice_save_failed_error();
+		}
+
+		return new WP_REST_Response( InvoiceShaper::shape( $this->reload_invoice( $invoice ), true ), 201 );
 	}
 
 	/**
@@ -383,6 +444,26 @@ class RestInvoiceController extends RestController {
 			return $payload;
 		}
 
+		$contact_error = OwnerScope::contact_reference_error( (int) ( $payload['contact_id'] ?? 0 ) );
+		if ( $contact_error ) {
+			return $contact_error;
+		}
+
+		// Sharing follows the contact: re-check on a new contact or company.
+		if ( array_key_exists( 'company_id', $payload ) || array_key_exists( 'contact_id', $payload ) ) {
+			$payload['company_id'] = doublescale_record_company_id(
+				$payload['contact_id'] ?? $invoice->contact_id,
+				array_key_exists( 'company_id', $payload ) ? $payload['company_id'] : $invoice->company_id
+			);
+		}
+
+		if ( array_key_exists( 'currency', $payload ) ) {
+			$locked = DocumentCurrency::reject_if_locked( $invoice, $payload['currency'], true );
+			if ( is_wp_error( $locked ) ) {
+				return $locked;
+			}
+		}
+
 		$discount_check = DiscountType::validate_payload( $payload, $invoice );
 		if ( is_wp_error( $discount_check ) ) {
 			return $discount_check;
@@ -397,7 +478,7 @@ class RestInvoiceController extends RestController {
 
 		do_action( 'doublescale_sales_invoice_updated', $invoice );
 
-		return new WP_REST_Response( InvoiceShaper::shape( $invoice->fresh( array( 'contact', 'sale_agent', 'proposal' ) ), true ), 200 );
+		return new WP_REST_Response( InvoiceShaper::shape( $this->reload_invoice( $invoice ), true ), 200 );
 	}
 
 	/**
@@ -431,7 +512,178 @@ class RestInvoiceController extends RestController {
 	 * @param WP_REST_Request $request Request.
 	 * @return WP_REST_Response|WP_Error
 	 */
+	public function duplicate_item( $request ) {
+		$disabled = $this->require_module( 'documents' );
+		if ( $disabled ) {
+			return $disabled;
+		}
+
+		$invoice = InvoiceModel::find( (int) $request->get_param( 'id' ) );
+		if ( ! $invoice ) {
+			return new WP_Error( 'not_found', __( 'Invoice not found.', 'doublescale' ), array( 'status' => 404 ) );
+		}
+
+		$forbidden = $this->require_ownership( $invoice );
+		if ( $forbidden ) {
+			return $forbidden;
+		}
+
+		$copy = ( new DuplicateInvoice() )->duplicate( $invoice );
+
+		return new WP_REST_Response( InvoiceShaper::shape( $copy, true ), 201 );
+	}
+
+	/**
+	 * Change an invoice status manually from the admin.
+	 *
+	 * Paid states are rejected on purpose: `amount_paid` is the source of truth
+	 * for payment state, so flipping the status here would desync totals and
+	 * reporting. Payments must go through the payments flow.
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return WP_REST_Response|WP_Error
+	 */
+	public function change_status( $request ) {
+		$disabled = $this->require_module( 'documents' );
+		if ( $disabled ) {
+			return $disabled;
+		}
+
+		$invoice = InvoiceModel::find( (int) $request->get_param( 'id' ) );
+		if ( ! $invoice ) {
+			return new WP_Error( 'not_found', __( 'Invoice not found.', 'doublescale' ), array( 'status' => 404 ) );
+		}
+
+		$forbidden = $this->require_ownership( $invoice );
+		if ( $forbidden ) {
+			return $forbidden;
+		}
+
+		$params = $request->get_json_params();
+		if ( ! is_array( $params ) ) {
+			$params = $request->get_params();
+		}
+
+		$status = isset( $params['status'] ) ? sanitize_text_field( (string) $params['status'] ) : '';
+		if ( ! InvoiceStatus::is_valid( $status ) ) {
+			return new WP_Error( 'invalid_status', __( 'Invalid invoice status.', 'doublescale' ), array( 'status' => 400 ) );
+		}
+
+		if ( in_array( $status, array( InvoiceStatus::PAID, InvoiceStatus::PARTIALLY_PAID ), true ) ) {
+			return new WP_Error(
+				'invalid_status',
+				__( 'Paid statuses are derived from recorded payments. Record a payment on the invoice instead.', 'doublescale' ),
+				array( 'status' => 400 )
+			);
+		}
+
+		$previous = (string) $invoice->status;
+
+		if ( $previous === $status ) {
+			return new WP_REST_Response( InvoiceShaper::shape( $this->reload_invoice( $invoice ), true ), 200 );
+		}
+
+		$invoice->status = $status;
+		$invoice->save();
+
+		$this->log_manual_status_change( $invoice, $previous, $status );
+
+		do_action( 'doublescale_sales_invoice_updated', $invoice );
+
+		return new WP_REST_Response( InvoiceShaper::shape( $this->reload_invoice( $invoice ), true ), 200 );
+	}
+
+	/**
+	 * Record an admin-driven status change on the activity timeline.
+	 *
+	 * @param InvoiceModel $invoice Invoice.
+	 * @param string       $previous Previous status.
+	 * @param string       $status New status.
+	 * @return void
+	 */
+	private function log_manual_status_change( InvoiceModel $invoice, string $previous, string $status ): void {
+		if ( ! class_exists( ActivityModel::class ) ) {
+			return;
+		}
+
+		$note = sprintf(
+			/* translators: 1: invoice number, 2: previous status label, 3: new status label */
+			__( 'Invoice %1$s status changed manually from %2$s to %3$s.', 'doublescale' ),
+			(string) $invoice->invoice_number,
+			InvoiceStatus::get_label( $previous ),
+			InvoiceStatus::get_label( $status )
+		);
+
+		ActivityModel::create(
+			array(
+				'contact_id'    => (int) $invoice->contact_id,
+				'activity_type' => ActivityTypes::STATUS_CHANGED,
+				'data'          => array(
+					'title'           => __( 'Invoice updated', 'doublescale' ),
+					'type'            => 'system',
+					'note'            => $note,
+					'invoice_id'      => (int) $invoice->id,
+					'status'          => $status,
+					'previous_status' => $previous,
+					'manual'          => true,
+				),
+				'user_id'       => get_current_user_id() ?: null,
+			)
+		);
+	}
+
+	/**
+	 * @param WP_REST_Request $request Request.
+	 * @return WP_REST_Response|WP_Error
+	 */
 	public function send_item( $request ) {
+		$disabled = $this->require_module( 'documents' );
+		if ( $disabled ) {
+			return $disabled;
+		}
+
+		$invoice = InvoiceModel::with( array( 'contact', 'sale_agent', 'proposal' ) )->find( (int) $request->get_param( 'id' ) );
+		if ( ! $invoice ) {
+			return new WP_Error( 'not_found', __( 'Invoice not found.', 'doublescale' ), array( 'status' => 404 ) );
+		}
+
+		$forbidden = $this->require_ownership( $invoice );
+		if ( $forbidden ) {
+			return $forbidden;
+		}
+
+		$params = $request->get_json_params();
+		if ( ! is_array( $params ) ) {
+			$params = $request->get_params();
+		}
+		$message = isset( $params['message'] ) ? sanitize_textarea_field( (string) $params['message'] ) : '';
+
+		$channel = isset( $params['channel'] ) ? sanitize_key( (string) $params['channel'] ) : 'email';
+
+		// Preconditions, delivery, status advance, snapshot freezes, activity
+		// row, and hook all live in SendInvoice so the MCP ability performs an
+		// identical send. See SendInvoice for why this is not just "send mail".
+		$sent = SendInvoice::send( $invoice, $message, $channel );
+		if ( is_wp_error( $sent ) ) {
+			return $sent;
+		}
+
+		return new WP_REST_Response(
+			array(
+				'sent'    => true,
+				'invoice' => InvoiceShaper::shape( $this->reload_invoice( $sent ), true ),
+			),
+			200
+		);
+	}
+
+	/**
+	 * Prepare or perform a WhatsApp share for an invoice.
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return WP_REST_Response|WP_Error
+	 */
+	public function send_item_whatsapp( $request ) {
 		$disabled = $this->require_module( 'documents' );
 		if ( $disabled ) {
 			return $disabled;
@@ -451,12 +703,13 @@ class RestInvoiceController extends RestController {
 			return new WP_Error( 'invalid_status', __( 'Paid invoices cannot be sent.', 'doublescale' ), array( 'status' => 400 ) );
 		}
 
-		if ( '' === InvoiceUrl::get_page_url() ) {
-			return new WP_Error(
-				'no_invoice_page',
-				__( 'Create a WordPress page with the [doublescale_invoice] shortcode before sending invoices.', 'doublescale' ),
-				array( 'status' => 400 )
-			);
+		$no_page = $this->require_public_page(
+			'invoice',
+			'no_invoice_page',
+			__( 'Create a WordPress page with the [doublescale_invoice] shortcode before sending invoices.', 'doublescale' )
+		);
+		if ( $no_page ) {
+			return $no_page;
 		}
 
 		$gate = apply_filters( 'doublescale_sales_send_gate', null, 'invoice', $invoice );
@@ -464,35 +717,29 @@ class RestInvoiceController extends RestController {
 			return $gate;
 		}
 
-		$params = $request->get_json_params();
-		if ( ! is_array( $params ) ) {
-			$params = $request->get_params();
-		}
-		$message = isset( $params['message'] ) ? sanitize_textarea_field( (string) $params['message'] ) : '';
+		$params  = $this->read_whatsapp_params( $request );
+		$payload = $this->build_whatsapp_payload( $invoice, 'invoice', $params );
 
-		$notifier = new InvoiceNotifications();
-		if ( ! $notifier->send_invoice( $invoice, $message ) ) {
-			return new WP_Error(
-				'email_failed',
-				__( 'Failed to send the invoice email. Check the customer email and SMTP settings.', 'doublescale' ),
-				array( 'status' => 500 )
-			);
+		if ( 'auto' !== $params['mode'] ) {
+			return new WP_REST_Response( $this->whatsapp_link_response( $payload ), 200 );
 		}
 
-		if ( InvoiceStatus::DRAFT === (string) $invoice->status ) {
-			$invoice->status = InvoiceStatus::UNPAID;
+		$sent = $this->dispatch_whatsapp_auto( $invoice, 'invoice', $payload );
+		if ( is_wp_error( $sent ) ) {
+			return $sent;
 		}
-		$invoice->sent_at = current_time( 'mysql' );
-		$invoice->save();
 
-		$this->log_invoice_sent( $invoice, $message );
-
-		do_action( 'doublescale_sales_invoice_sent', $invoice, $message );
+		// The message is already delivered by this point; the 'whatsapp' channel
+		// tells SendInvoice to record the send without dispatching mail.
+		$recorded = SendInvoice::send( $invoice, $params['message'], 'whatsapp' );
+		if ( is_wp_error( $recorded ) ) {
+			return $recorded;
+		}
 
 		return new WP_REST_Response(
 			array(
 				'sent'    => true,
-				'invoice' => InvoiceShaper::shape( $invoice->fresh( array( 'contact', 'sale_agent', 'proposal' ) ), true ),
+				'invoice' => InvoiceShaper::shape( $this->reload_invoice( $recorded ), true ),
 			),
 			200
 		);
@@ -518,7 +765,7 @@ class RestInvoiceController extends RestController {
 			return $forbidden;
 		}
 
-		return $this->stream_pdf_response( InvoiceShaper::shape( $invoice, true ), 'invoice', (string) $invoice->invoice_number );
+		return $this->stream_pdf_response( InvoiceShaper::shape_for_render( $invoice ), 'invoice', (string) $invoice->invoice_number );
 	}
 
 	/**
@@ -532,42 +779,7 @@ class RestInvoiceController extends RestController {
 	}
 
 	/**
-	 * @param InvoiceModel $invoice Invoice.
-	 * @param string       $message Optional custom message.
-	 * @return void
-	 */
-	private function log_invoice_sent( InvoiceModel $invoice, string $message = '' ): void {
-		if ( ! class_exists( ActivityModel::class ) ) {
-			return;
-		}
-
-		$note = sprintf(
-			/* translators: %s: invoice number */
-			__( 'Invoice %s sent to customer.', 'doublescale' ),
-			(string) $invoice->invoice_number
-		);
-		if ( '' !== trim( $message ) ) {
-			$note .= ' — ' . $message;
-		}
-
-		ActivityModel::create(
-			array(
-				'contact_id'    => (int) $invoice->contact_id,
-				'activity_type' => ActivityTypes::EMAIL_SENT,
-				'data'          => array(
-					'title'      => __( 'Invoice sent', 'doublescale' ),
-					'type'       => 'system',
-					'note'       => $note,
-					'invoice_id' => (int) $invoice->id,
-				),
-				'user_id'       => get_current_user_id() ?: null,
-			)
-		);
-		// TODO(morph): wire proposal/invoice associations (ENTITY_TYPE_INVOICE).
-	}
-
-	/**
-	 * @param \Illuminate\Database\Eloquent\Builder $query Query.
+	 * @param \DoubleScale\Vendor\Illuminate\Database\Eloquent\Builder $query Query.
 	 * @param WP_REST_Request                       $request Request.
 	 * @return void
 	 */
@@ -586,7 +798,7 @@ class RestInvoiceController extends RestController {
 			$query->where( 'contact_id', (int) $contact_id );
 		}
 
-		if ( ! Capabilities::can_manage_all_sales() && ! Capabilities::can_assign_sales_rep() ) {
+		if ( ! Capabilities::sees_all_records() ) {
 			$query->where( 'sale_agent_user_id', get_current_user_id() );
 		}
 
@@ -633,7 +845,6 @@ class RestInvoiceController extends RestController {
 
 		$string_fields = array(
 			'status',
-			'currency',
 			'discount_type',
 			'invoice_date',
 			'due_date',
@@ -645,12 +856,38 @@ class RestInvoiceController extends RestController {
 
 		foreach ( $string_fields as $field ) {
 			if ( array_key_exists( $field, $params ) ) {
-				if ( in_array( $field, array( 'billing_address', 'shipping_address', 'client_note', 'terms' ), true ) ) {
+				if ( in_array( $field, array( 'billing_address', 'shipping_address' ), true ) ) {
 					$payload[ $field ] = sanitize_textarea_field( (string) $params[ $field ] );
+				} elseif ( in_array( $field, array( 'client_note', 'terms' ), true ) ) {
+					$payload[ $field ] = wp_kses_post( (string) $params[ $field ] );
 				} else {
 					$payload[ $field ] = sanitize_text_field( (string) $params[ $field ] );
 				}
 			}
+		}
+
+		$service = $this->sanitize_service_period( $params, (int) $request->get_param( 'id' ) );
+		if ( is_wp_error( $service ) ) {
+			return $service;
+		}
+		$payload = array_merge( $payload, $service );
+
+		if ( array_key_exists( 'buyer_reference', $params ) ) {
+			$reference                  = sanitize_text_field( (string) $params['buyer_reference'] );
+			$payload['buyer_reference'] = '' === $reference ? null : substr( $reference, 0, 100 );
+		}
+
+		if ( array_key_exists( 'currency', $params ) ) {
+			$currency = DocumentCurrency::sanitize_input( $params['currency'] );
+			if ( is_wp_error( $currency ) ) {
+				return $currency;
+			}
+			$payload['currency'] = $currency;
+		}
+
+		// Checked against the contact's company in create/update.
+		if ( array_key_exists( 'company_id', $params ) ) {
+			$payload['company_id'] = (int) $params['company_id'] ?: null;
 		}
 
 		if ( array_key_exists( 'contact_id', $params ) ) {
@@ -670,10 +907,25 @@ class RestInvoiceController extends RestController {
 		}
 
 		if ( array_key_exists( 'allowed_payment_modes', $params ) ) {
-			$payload['allowed_payment_modes'] = PaymentMode::normalize_list( $params['allowed_payment_modes'] );
+			$modes = PaymentMode::normalize_list( $params['allowed_payment_modes'] );
+			if ( ! doublescale_sales_online_payments_available() ) {
+				$modes = array_values(
+					array_filter(
+						$modes,
+						static function ( string $mode ): bool {
+							return PaymentMode::is_offline( $mode );
+						}
+					)
+				);
+			}
+			$payload['allowed_payment_modes'] = $modes;
 		}
 		if ( array_key_exists( 'line_items', $params ) && is_array( $params['line_items'] ) ) {
 			$payload['line_items'] = $params['line_items'];
+		}
+
+		if ( array_key_exists( 'sections', $params ) && is_array( $params['sections'] ) ) {
+			$payload['sections'] = DocumentSectionsSanitizer::sanitize( $params['sections'] );
 		}
 
 		if ( array_key_exists( 'template', $params ) ) {
@@ -688,7 +940,121 @@ class RestInvoiceController extends RestController {
 			return new WP_Error( 'invalid_status', __( 'Invalid invoice status.', 'doublescale' ), array( 'status' => 400 ) );
 		}
 
+		if ( array_key_exists( 'invoice_number', $params ) ) {
+			$number = SalesNumbering::validate_manual_number(
+				sanitize_text_field( (string) $params['invoice_number'] ),
+				InvoiceModel::class,
+				'invoice_number',
+				(int) $request->get_param( 'id' )
+			);
+			if ( is_wp_error( $number ) ) {
+				return $number;
+			}
+			// An empty value leaves auto-numbering to the model's creating hook.
+			if ( '' !== $number ) {
+				$payload['invoice_number'] = $number;
+			}
+		}
+
 		return $payload;
+	}
+
+	/**
+	 * Service date / period (the date of supply, § 14 UStG).
+	 *
+	 * Validated against the stored values on update, so sending only an end
+	 * date for an invoice that already has a start date is fine.
+	 *
+	 * @param array<string, mixed> $params     Request params.
+	 * @param int                  $invoice_id Invoice being updated (0 on create).
+	 * @return array<string, string|null>|WP_Error Fields to save, or an error.
+	 */
+	private function sanitize_service_period( array $params, int $invoice_id ) {
+		$payload = array();
+		foreach ( array( 'service_date', 'service_date_end' ) as $field ) {
+			if ( ! array_key_exists( $field, $params ) ) {
+				continue;
+			}
+			$value = trim( (string) $params[ $field ] );
+			if ( '' === $value ) {
+				$payload[ $field ] = null;
+				continue;
+			}
+			$date = \DateTime::createFromFormat( '!Y-m-d', $value );
+			if ( ! $date || $date->format( 'Y-m-d' ) !== $value ) {
+				return new WP_Error( 'invalid_service_period', __( 'The service date must be a valid date (YYYY-MM-DD).', 'doublescale' ), array( 'status' => 400 ) );
+			}
+			$payload[ $field ] = $value;
+		}
+
+		if ( empty( $payload ) ) {
+			return $payload;
+		}
+
+		$stored = $invoice_id ? InvoiceModel::find( $invoice_id ) : null;
+		$start  = array_key_exists( 'service_date', $payload ) ? $payload['service_date'] : ( $stored ? $stored->service_date : null );
+		$end    = array_key_exists( 'service_date_end', $payload ) ? $payload['service_date_end'] : ( $stored ? $stored->service_date_end : null );
+
+		if ( $end && ! $start ) {
+			return new WP_Error( 'invalid_service_period', __( 'A service period needs a start date.', 'doublescale' ), array( 'status' => 400 ) );
+		}
+		if ( $end && $start && $end < $start ) {
+			return new WP_Error( 'invalid_service_period', __( 'The service period cannot end before it starts.', 'doublescale' ), array( 'status' => 400 ) );
+		}
+
+		return $payload;
+	}
+
+	/**
+	 * Reload an invoice with its relations, tolerating a row that is not there.
+	 *
+	 * `Model::fresh()` returns null when the row cannot be read back — most
+	 * often because the INSERT itself failed (a schema drift such as a missing
+	 * column on one multisite subsite makes every save fail). Passing that null
+	 * straight to {@see InvoiceShaper::shape()} turned a recoverable database
+	 * error into a PHP fatal:
+	 *
+	 *   InvoiceShaper::shape(): Argument #1 ($invoice) must be of type
+	 *   InvoiceModel, null given
+	 *
+	 * Falling back to the in-memory model keeps a successful save renderable
+	 * even if the re-read races, and lets the caller detect the genuine failure
+	 * (an unsaved model has no id) and answer with an error instead of a crash.
+	 *
+	 * @param InvoiceModel $invoice Invoice to reload.
+	 * @return InvoiceModel Reloaded invoice, or the in-memory model.
+	 */
+	private function reload_invoice( InvoiceModel $invoice ): InvoiceModel {
+		$fresh = $invoice->fresh( array( 'contact', 'sale_agent', 'proposal' ) );
+
+		return $fresh instanceof InvoiceModel ? $fresh : $invoice;
+	}
+
+	/**
+	 * Whether a model actually reached the database.
+	 *
+	 * A failed INSERT leaves the model without a primary key, which is the only
+	 * reliable signal available here: the Eloquent wrapper does not always throw
+	 * on a `wpdb` error, so `save()` can return with nothing written.
+	 *
+	 * @param InvoiceModel $invoice Invoice to check.
+	 * @return bool
+	 */
+	private function invoice_was_persisted( InvoiceModel $invoice ): bool {
+		return ! empty( $invoice->id );
+	}
+
+	/**
+	 * Error returned when an invoice could not be written.
+	 *
+	 * @return WP_Error
+	 */
+	private function invoice_save_failed_error(): WP_Error {
+		return new WP_Error(
+			'invoice_save_failed',
+			__( 'The invoice could not be saved. Please try again, or contact support if the problem persists.', 'doublescale' ),
+			array( 'status' => 500 )
+		);
 	}
 
 }

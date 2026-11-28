@@ -46,7 +46,24 @@ final class ModuleManager {
 
 		$sync = static function ( array $old, array $new ): void {
 			self::flushCache(); // Lifecycle hooks must evaluate module state against the NEW option value.
-			self::sync_lifecycle_from_option_delta( $old, $new );
+			try {
+				self::sync_lifecycle_from_option_delta( $old, $new );
+			} catch ( \Throwable $e ) {
+				// The option is already persisted by update_option before this hook runs.
+				// Never let activation/deactivation fatals turn a successful save into a
+				// failed REST response (UI shows an error and the user "saves twice").
+				if ( function_exists( 'doublescale_get_logger' ) ) {
+					doublescale_get_logger()->error(
+						'Module lifecycle sync failed after doublescale_enabled_modules update',
+						array(
+							'source' => 'module-manager',
+							'error'  => $e->getMessage(),
+							'file'   => $e->getFile(),
+							'line'   => $e->getLine(),
+						)
+					);
+				}
+			}
 			self::flushCache(); // Drop anything cached mid-sync.
 		};
 
@@ -87,9 +104,35 @@ final class ModuleManager {
 			$was_on        = isset( $old_value[ $slug ] ) ? (bool) $old_value[ $slug ] : $missing_state;
 			$now_on        = isset( $new_value[ $slug ] ) ? (bool) $new_value[ $slug ] : $missing_state;
 			if ( $was_on && ! $now_on ) {
-				self::deactivateModule( $slug );
+				try {
+					self::deactivateModule( $slug );
+				} catch ( \Throwable $e ) {
+					if ( function_exists( 'doublescale_get_logger' ) ) {
+						doublescale_get_logger()->error(
+							'Module deactivation failed',
+							array(
+								'source' => 'module-manager',
+								'module' => $slug,
+								'error'  => $e->getMessage(),
+							)
+						);
+					}
+				}
 			} elseif ( ! $was_on && $now_on ) {
-				self::activateModule( $slug );
+				try {
+					self::activateModule( $slug );
+				} catch ( \Throwable $e ) {
+					if ( function_exists( 'doublescale_get_logger' ) ) {
+						doublescale_get_logger()->error(
+							'Module activation failed',
+							array(
+								'source' => 'module-manager',
+								'module' => $slug,
+								'error'  => $e->getMessage(),
+							)
+						);
+					}
+				}
 			}
 		}
 	}
@@ -100,6 +143,24 @@ final class ModuleManager {
 	 * to enabled until the user opts out.
 	 */
 	public static function is_enabled_by_default( string $slug ): bool {
+		// Website tracking starts from the old Settings → Website Tracking toggle.
+		if ( 'websitetracking' === $slug ) {
+			return \DoubleScale\Core\Settings\Settings::website_tracking_setting_on();
+		}
+		// These were always on before they became toggles.
+		if ( in_array( $slug, array( 'portal', 'leadscoring' ), true ) ) {
+			return true;
+		}
+		// An extension's module is on once its add-on is installed, until turned off.
+		if ( 'time_tracking' === $slug ) {
+			return true;
+		}
+		// The help center is a Helpdesk child but starts off: switched on in
+		// Control Modules or by the Get Started "Customer support" goal.
+		if ( 'knowledge_base' === $slug ) {
+			return false;
+		}
+
 		return function_exists( 'doublescale_child_module_parent_map' )
 			&& array_key_exists( $slug, doublescale_child_module_parent_map() );
 	}

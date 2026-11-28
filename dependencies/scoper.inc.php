@@ -9,8 +9,11 @@
  * Runtime loads only `dependencies/build/vendor/scoper-autoload.php` when present
  * so Guzzle / SendGrid / etc. do not clash with other plugins.
  *
- * WPEloquent ships bundled Illuminate — those namespaces must never be prefixed
- * or you split contracts vs implementations (PHP 8.1+ fatals).
+ * WPEloquent's bundled Illuminate, and the Carbon / Doctrine it uses, are prefixed
+ * too (DoubleScale\Vendor\Illuminate\…): other plugins ship their own Laravel
+ * (e.g. MailerPress ships illuminate/* 12 with psr/container 2), and two copies
+ * under one class name fatal the site. Prefix the whole set together, never a
+ * part of it, or contracts and implementations split.
  *
  * @package DoubleScale
  */
@@ -23,24 +26,20 @@ return [
 	'prefix'                  => 'DoubleScale\\Vendor',
 	'expose-global-constants' => true,
 	'expose-global-classes'   => true,
+	// Keep this on: the scoped Illuminate code calls its own helpers (value(),
+	// collect()…) unqualified and lands on these global aliases, so turning it
+	// off takes the site down. tools/prune-scoper-function-aliases.php drops the
+	// aliases that point at nothing (request 132: UpdraftPlus backups died on
+	// our litespeed_finish_request()).
 	'expose-global-functions' => true,
-	'expose-namespaces'       => array(
-		'SendGrid',
-		'Postmark',
-		'Brevo',
-	),
+	'expose-namespaces'       => array(),
 	'exclude-namespaces'      => array(
 		'Composer',
 		'GuzzleHttp',
 		'Psr\\Http',
 		'Psr\\Log',
-		'Illuminate',
-		'WPEloquent',
-		'Carbon',
 		'League',
 		'Javanile',
-		// Doctrine: optional cache adapters in some SDKs; partial prefix breaks implements clauses.
-		'Doctrine',
 	),
 	'exclude-files'           => array(
 		__DIR__ . '/composer.json',
@@ -71,22 +70,10 @@ return [
 	),
 	'patchers'                => array(
 		/**
-		 * Prefix dynamic class strings used by Brevo / SendGrid clients.
+		 * Prefix dynamic class strings used at runtime by bundled libraries.
 		 */
 		static function ( string $file_path, string $prefix, string $contents ): string {
 			$p = str_replace( '\\', '\\\\', $prefix );
-
-			$contents = str_replace(
-				'\'\\\\Brevo\\\\Client\\\\Model\\\\',
-				'\'' . $p . '\\\\Brevo\\\\Client\\\\Model\\\\',
-				$contents
-			);
-
-			$contents = str_replace(
-				'\'\\\\SendGrid\\\\Mail\\\\',
-				'\'' . $p . '\\\\SendGrid\\\\Mail\\\\',
-				$contents
-			);
 
 			// Dompdf builds decorator/reflower/positioner class names at runtime.
 			$contents = str_replace(

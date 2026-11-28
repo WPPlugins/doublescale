@@ -14,7 +14,8 @@ namespace DoubleScale\Modules\Campaigns\Models;
 
 defined( 'ABSPATH' ) || exit;
 
-use WPEloquent\Eloquent\Model;
+use DoubleScale\Modules\Contacts\Models\ContactModel;
+use DoubleScale\Vendor\WPEloquent\Eloquent\Model;
 
 /**
  * WcOrderModel class
@@ -87,7 +88,7 @@ class WcOrderModel extends Model {
 	 *
 	 * @since 1.0.0
 	 *
-	 * @return \Illuminate\Database\Eloquent\Relations\BelongsTo
+	 * @return \DoubleScale\Vendor\Illuminate\Database\Eloquent\Relations\BelongsTo
 	 */
 	public function contact() {
 		return $this->belongsTo( ContactModel::class, 'email', 'billing_email' );

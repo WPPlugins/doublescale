@@ -134,6 +134,11 @@ abstract class Process {
 	public function set_phpmailer() {
 		$this->phpmailer->XMailer = 'DoubleScale Pro SMTP ' . $this->provider->name;
 		$this->set_headers( $this->phpmailer->getCustomHeaders() );
+		// API providers build their own message from these headers, and the
+		// Message-ID lives on its own PHPMailer property.
+		if ( ! empty( $this->phpmailer->MessageID ) ) {
+			$this->set_header( 'Message-ID', $this->phpmailer->MessageID );
+		}
 		$this->set_from( $this->get_from_email(), $this->get_from_name() );
 		$this->set_recipients(
 			array(
@@ -224,6 +229,24 @@ abstract class Process {
 	 * @param string $subject
 	 */
 	abstract function set_subject( $subject );
+
+	/**
+	 * Clean a subject line for an API body.
+	 *
+	 * Only line breaks and other control characters go (they would split the
+	 * header); everything else is kept. `sanitize_text_field()` was used here
+	 * before and deleted anything that looked like a tag or a %-escape, so
+	 * "Order <today>" went out as "Order".
+	 *
+	 * @param string $subject Subject.
+	 *
+	 * @return string
+	 */
+	protected static function sanitize_subject( $subject ) {
+		$subject = wp_check_invalid_utf8( (string) $subject, true );
+
+		return trim( preg_replace( '/[\x00-\x1F\x7F]+/', ' ', $subject ) );
+	}
 
 	/**
 	 * Set the email content.

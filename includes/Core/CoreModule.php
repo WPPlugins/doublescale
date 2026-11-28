@@ -45,7 +45,8 @@ final class CoreModule extends AbstractModule {
 		$task_meta        = $base . 'includes/Core/Database/Migrations/TaskMetaTable.php';
 		$attachments      = $base . 'includes/Core/Database/Migrations/AttachmentsTable.php';
 		$migrate_legacy   = $base . 'includes/Core/Database/Migrations/MigrateLegacyAttachments.php';
-		return array_merge( array( $task_meta, $attachments, $migrate_legacy ), $logger );
+		$rate_limits      = $base . 'includes/Core/Database/Migrations/RateLimitsTable.php';
+		return array_merge( array( $task_meta, $attachments, $migrate_legacy, $rate_limits ), $logger );
 	}
 
 	public function register( Container $container ): void {
@@ -65,12 +66,17 @@ final class CoreModule extends AbstractModule {
 			Rest\Controllers\RestListPreferencesController::class,
 			Rest\Controllers\RestAdminCalendarController::class,
 			Rest\Controllers\RestModulesController::class,
+			Rest\Controllers\RestMcpSettingsController::class,
+			Rest\Controllers\RestClientIpController::class,
 			Rest\Controllers\RestPluginsController::class,
 			Rest\Controllers\RestSiteVerificationController::class,
+			Rest\Controllers\RestLicenseController::class,
+			Rest\Controllers\RestDeviceController::class,
 			Settings\Rest\RestSettingsController::class,
 			Settings\Rest\RestSettingsControllerPro::class,
 			Logger\Rest\RestLogController::class,
 			UserRoles\Rest\RestUserManagementController::class,
+			\DoubleScale\Admin\Rest\RestCatalogController::class,
 		);
 	}
 
@@ -106,6 +112,10 @@ final class CoreModule extends AbstractModule {
 		add_action( 'init', array( $this, 'register_contact_meta_table' ) );
 		add_action( 'init', array( $this, 'register_cron_schedules' ) );
 
+		// WordPress Abilities API (WP 6.9+). Self-guards on function_exists and
+		// an operator kill switch, so this is a silent no-op on older WP.
+		\DoubleScale\Core\Abilities\AbilitiesBootstrap::init();
+
 		add_action( 'doublescale_daily_doublescale_daily3', array( \DoubleScale\Core\Tasks::class, 'cleanup_old_tasks' ) );
 
 		// Use a smaller batch size so Action Scheduler's own cleanup deletes happen
@@ -119,23 +129,30 @@ final class CoreModule extends AbstractModule {
 			}
 		);
 
-		// Cap the queue runner's per-request time budget so DoubleScale tasks cannot
-		// monopolize the entire WP-Cron tick. Other plugins (e.g. UpdraftPlus) share
-		// the same Action Scheduler queue and need processing time.
-		add_filter(
-			'action_scheduler_queue_runner_time_limit',
-			static function ( $time_limit ) {
-				return min( (int) $time_limit, 15 );
-			}
-		);
+		// Runner batch size, concurrency, per-request time budget and history
+		// retention, sized for the queue load automations and campaigns create.
+		// See SchedulerTuning for the reasoning behind each value.
+		\DoubleScale\Core\SchedulerTuning::register();
 
-		foreach ( glob( DOUBLESCALE_PLUGIN_DIR . 'includes/Core/Fields/Types/*.php' ) ?: array() as $f ) {
-			require_once $f;
-		}
+		// Load the field-type files via the cached manifest instead of globbing
+		// the directory on every request. Falls back to a glob when no manifest
+		// is available (same behaviour as before, but cached once built).
+		$this->loadManifestOrGlobs(
+			array( 'includes/Core/Fields/Types/*.php' ),
+			'core-field-types'
+		);
 	}
 
 	private function ensure_base_access_capability(): void {
 		if ( ! function_exists( 'get_role' ) ) {
+			return;
+		}
+
+		// The role → capability scan (and any add_cap() DB write) only needs to
+		// run once per plugin version. Skip the get_role()/has_cap() loop on
+		// every request via a version stamp; re-arm on upgrade so a release that
+		// adds new roles re-provisions the base cap.
+		if ( get_option( 'doublescale_base_caps_version' ) === DOUBLESCALE_VERSION ) {
 			return;
 		}
 
@@ -150,6 +167,8 @@ final class CoreModule extends AbstractModule {
 				$role->add_cap( 'doublescale_access' );
 			}
 		}
+
+		update_option( 'doublescale_base_caps_version', DOUBLESCALE_VERSION );
 	}
 
 	/**
@@ -198,10 +217,14 @@ final class CoreModule extends AbstractModule {
 	}
 
 	public function register_cron_schedules(): void {
-		if ( get_transient( 'doublescale_register_tasks_lock_daily' ) ) {
+		// Once the recurring actions are scheduled they stay scheduled, so skip
+		// the Action Scheduler lookups on every request. The stamp carries the
+		// plugin version so a release that adds new recurring hooks re-arms the
+		// scheduling pass. Previously this fired a `set_transient` write on
+		// every request that didn't hold the lock.
+		if ( get_option( 'doublescale_cron_scheduled_version' ) === DOUBLESCALE_VERSION ) {
 			return;
 		}
-		set_transient( 'doublescale_register_tasks_lock_daily', 1, MINUTE_IN_SECONDS );
 
 		$daily = new \DoubleScale\Core\Tasks( 'doublescale_daily' );
 
@@ -214,5 +237,7 @@ final class CoreModule extends AbstractModule {
 		if ( $daily->get_next_timestamp( 'doublescale_cleanup_page_visits' ) === false ) {
 			$daily->schedule_recurring( time(), DAY_IN_SECONDS, 'doublescale_cleanup_page_visits' );
 		}
+
+		update_option( 'doublescale_cron_scheduled_version', DOUBLESCALE_VERSION );
 	}
 }

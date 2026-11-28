@@ -42,7 +42,28 @@ class RestModulesController extends RestController {
 							'type'     => 'string',
 							// `deals` (pipeline) is a child of Sales and no longer
 							// owns roles, so it has no role impact of its own.
-							'enum'     => array( 'support', 'sales' ),
+							// The help center (a Helpdesk child) owns its own.
+							'enum'     => array( 'support', 'sales', 'knowledge_base' ),
+						),
+					),
+				),
+			)
+		);
+
+		// New modules announced to this administrator: mark them seen.
+		register_rest_route(
+			$this->namespace,
+			'/' . $this->rest_base . '/news/seen',
+			array(
+				array(
+					'methods'             => WP_REST_Server::CREATABLE,
+					'callback'            => array( $this, 'mark_news_seen' ),
+					'permission_callback' => array( $this, 'admin_permissions_check' ),
+					'args'                => array(
+						'slugs' => array(
+							'required' => true,
+							'type'     => 'array',
+							'items'    => array( 'type' => 'string' ),
 						),
 					),
 				),
@@ -131,6 +152,23 @@ class RestModulesController extends RestController {
 
 	/**
 	 * @param WP_REST_Request $request
+	 * @return WP_REST_Response
+	 */
+	public function mark_news_seen( $request ) {
+		$user_id = get_current_user_id();
+		\DoubleScale\Core\ModuleNews::mark_seen( $user_id, (array) $request->get_param( 'slugs' ) );
+
+		return new WP_REST_Response(
+			array(
+				'success' => true,
+				'news'    => \DoubleScale\Core\ModuleNews::for_user( $user_id ),
+			),
+			200
+		);
+	}
+
+	/**
+	 * @param WP_REST_Request $request
 	 * @return WP_REST_Response|WP_Error
 	 */
 	public function update_modules( $request ) {
@@ -144,7 +182,9 @@ class RestModulesController extends RestController {
 			);
 		}
 
-		$all    = ModuleManager::all();
+		$all = ModuleManager::all();
+
+		// Snapshot before write so lifecycle sync can compare.
 		$stored = get_option( 'doublescale_enabled_modules', array() );
 
 		// Merge incoming with stored values.
@@ -165,7 +205,14 @@ class RestModulesController extends RestController {
 			$proposed[ $slug ] = (bool) $enabled;
 		}
 
+		// Lifecycle activate/deactivate runs inside update_option hooks and is
+		// isolated with try/catch in ModuleManager so failures there do not turn
+		// this request into a REST error after the option is already written.
 		update_option( 'doublescale_enabled_modules', $proposed );
+
+		// Ensure request-level enabled cache reflects the just-written option even
+		// if a lifecycle hook left the cache warm from mid-activation reads.
+		ModuleManager::flushCache();
 
 		return new WP_REST_Response(
 			array(

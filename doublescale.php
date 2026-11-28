@@ -1,11 +1,11 @@
 <?php
 /**
- * Plugin Name:       DoubleScale | Self-Hosted CRM & Business Platform (Alternative to HubSpot & GoHighLevel)
+ * Plugin Name:       DoubleScale CRM | All-in-One CRM – Sales, Multi-Channel Marketing, Booking, Helpdesk, Automation, MCP & More
  * Plugin URI:        https://www.doublescale.io/
- * Description:       DoubleScale | Self-Hosted CRM & Business Platform (Alternative to HubSpot & GoHighLevel)
- * Version:           1.2.13
- * Author:            vixgrowy
- * Author URI:        https://www.vixgrow.com
+ * Description:       Self-hosted CRM with sales, marketing, booking, helpdesk, tasks & projects, automations plus a built-in MCP server for AI clients. One plugin.
+ * Version:           1.11.1
+ * Author:            DoubleScale
+ * Author URI:        https://www.doublescale.io
  * License:           GPL v2 or later
  * License URI:       https://www.gnu.org/licenses/gpl-2.0.html
  * Text Domain:       doublescale

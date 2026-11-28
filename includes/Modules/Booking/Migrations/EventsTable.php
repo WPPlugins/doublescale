@@ -20,7 +20,7 @@ class EventsTable extends Migration {
 		slug varchar(255) NOT NULL,
 		status varchar(255) NOT NULL DEFAULT 'active',
 		type varchar(255) NOT NULL DEFAULT 'one-to-one',
-		is_disabled boolean NOT NULL DEFAULT 0,
+		is_disabled tinyint(1) NOT NULL DEFAULT 0,
 		duration int(11) NOT NULL DEFAULT 30,
 		color varchar(255) NOT NULL DEFAULT '#0099ff',
 		visibility varchar(255) NOT NULL DEFAULT 'public',
@@ -33,7 +33,7 @@ class EventsTable extends Migration {
 		KEY calendar_id (calendar_id),
 		KEY availability_id (availability_id),
 		KEY user_id (user_id),
-		KEY hash_id (hash_id),
-		KEY slug (slug)";
+		KEY hash_id (hash_id(191)),
+		KEY slug (slug(191))";
 	}
 }

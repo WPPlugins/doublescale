@@ -125,6 +125,43 @@ class Utils {
 	}
 
 	/**
+	 * Get selectable timezone options
+	 *
+	 * Returns every PHP timezone identifier with its current UTC offset, so
+	 * date/time controls can offer a complete list instead of a hardcoded handful
+	 * of cities. Labels are derived from the identifier on the client to keep this
+	 * payload small - it ships on every admin page load.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @return array List of array{value:string,offset:string}.
+	 */
+	public static function get_timezone_options() {
+		$options = array();
+
+		foreach ( \DateTimeZone::listIdentifiers() as $identifier ) {
+			try {
+				$zone   = new \DateTimeZone( $identifier );
+				$offset = $zone->getOffset( new \DateTime( 'now', new \DateTimeZone( 'UTC' ) ) );
+			} catch ( \Exception $e ) {
+				continue;
+			}
+
+			$sign    = $offset < 0 ? '-' : '+';
+			$offset  = abs( $offset );
+			$hours   = str_pad( (string) floor( $offset / 3600 ), 2, '0', STR_PAD_LEFT );
+			$minutes = str_pad( (string) floor( ( $offset % 3600 ) / 60 ), 2, '0', STR_PAD_LEFT );
+
+			$options[] = array(
+				'value'  => $identifier,
+				'offset' => sprintf( 'UTC%s%s:%s', $sign, $hours, $minutes ),
+			);
+		}
+
+		return $options;
+	}
+
+	/**
 	 * Get contact fields
 	 *
 	 * @since 1.0.0
@@ -142,6 +179,18 @@ class Utils {
 					),
 					'last_name'      => array(
 						'label' => __( 'Last Name', 'doublescale' ),
+						'type'  => 'text',
+					),
+					'company_name'   => array(
+						'label' => __( 'Company Name', 'doublescale' ),
+						'type'  => 'text',
+					),
+					'company_registration_number' => array(
+						'label' => __( 'Company Registration Number', 'doublescale' ),
+						'type'  => 'text',
+					),
+					'tax_vat_number' => array(
+						'label' => __( 'Tax / VAT Number', 'doublescale' ),
 						'type'  => 'text',
 					),
 					'email'          => array(
@@ -197,20 +246,32 @@ class Utils {
 	 *
 	 * @since 1.0.0
 	 *
+	 * @param string $scope Scope to load fields for. Defaults to contact.
+	 *
 	 * @return array
 	 */
-	public static function get_custom_fields() {
+	public static function get_custom_fields( $scope = 'contact' ) {
 		// Custom fields are PRO-only feature
 		if ( ! class_exists( 'DoubleScale\Pro\Modules\CustomFields\Models\CustomFieldsGroupModel' ) ) {
 			return array();
 		}
 
-		$groups = \DoubleScale\Pro\Modules\CustomFields\Models\CustomFieldsGroupModel::with( 'custom_fields' )->get();
+		// Groups and fields are both scoped, so filter on each side. Without
+		// this every scope (deal, task, project) leaks into contact mapping.
+		$groups = \DoubleScale\Pro\Modules\CustomFields\Models\CustomFieldsGroupModel::where( 'scope', $scope )
+			->with(
+				array(
+					'custom_fields' => function ( $query ) use ( $scope ) {
+						$query->where( 'scope', $scope );
+					},
+				)
+			)
+			->get();
 
 		$fields = array();
 
 		foreach ( $groups as $group ) {
-			if ( empty( $group->custom_fields ) ) {
+			if ( empty( $group->custom_fields ) || count( $group->custom_fields ) === 0 ) {
 				continue;
 			}
 

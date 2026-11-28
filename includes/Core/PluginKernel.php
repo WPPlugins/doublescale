@@ -10,12 +10,12 @@ namespace DoubleScale\Core;
 defined( 'ABSPATH' ) || exit;
 
 use DoubleScale\Core\Tasks;
-use Illuminate\Database\Capsule\Manager as Capsule;
-use Illuminate\Events\Dispatcher;
-use Illuminate\Container\Container as IlluminateContainer;
-use Illuminate\Translation\ArrayLoader;
-use Illuminate\Translation\Translator;
-use Illuminate\Validation\Factory as ValidatorFactory;
+use DoubleScale\Vendor\Illuminate\Database\Capsule\Manager as Capsule;
+use DoubleScale\Vendor\Illuminate\Events\Dispatcher;
+use DoubleScale\Vendor\Illuminate\Container\Container as IlluminateContainer;
+use DoubleScale\Vendor\Illuminate\Translation\ArrayLoader;
+use DoubleScale\Vendor\Illuminate\Translation\Translator;
+use DoubleScale\Vendor\Illuminate\Validation\Factory as ValidatorFactory;
 
 /**
  * @property-read ValidatorFactory $validator
@@ -127,8 +127,17 @@ final class PluginKernel {
 		$capsule->setAsGlobal();
 		$capsule->bootEloquent();
 
-		$translator = new Translator( new ArrayLoader(), 'en' );
-		$this->container->instance( ValidatorFactory::class, new ValidatorFactory( $translator ) );
+		// Defer the validation stack (Translator + Factory) to first use. It is
+		// only needed on requests that validate input (mostly REST writes), so
+		// building it eagerly here taxed every frontend/cron request. A lazy
+		// singleton resolves — and memoizes — it the first time `->validator`
+		// (ValidatorFactory) is read from the container.
+		$this->container->singleton(
+			ValidatorFactory::class,
+			static function () {
+				return new ValidatorFactory( new Translator( new ArrayLoader(), 'en' ) );
+			}
+		);
 	}
 
 	public function get_container(): Container {

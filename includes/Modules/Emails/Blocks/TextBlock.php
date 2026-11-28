@@ -59,6 +59,7 @@ class TextBlock extends EmailBlock {
 			'linkColor'       => '#333',
 			'backgroundColor' => 'transparent',
 			'textAlign'       => 'left',
+			'textDirection'   => 'ltr',
 			'listType'        => 'none',
 			'headingStyle'    => 'p',
 			'padding'         => array(
@@ -83,6 +84,12 @@ class TextBlock extends EmailBlock {
 
 		// Process content for merge tags
 		$content = $this->process_merge_tags( $props['content'], $contact );
+		$content = $this->rewrite_html_image_srcs( $content );
+
+		// Per-word color/size is not a text-block control — drop it so Font Color
+		// and font size apply to the whole block (matches the builder).
+		$content = $this->strip_inline_color_and_size( $content );
+		$content = $this->strip_list_inline_text_align( $content );
 
 		// Get font size based on heading style (matches frontend getFontSize)
 		// Ensure fontSize is an integer (remove 'px' suffix if present)
@@ -93,10 +100,13 @@ class TextBlock extends EmailBlock {
 		$has_html_formatting = $this->has_html_formatting( $content );
 
 		// Build styles (matches frontend div styles)
+		$text_direction = ( isset( $props['textDirection'] ) && 'rtl' === $props['textDirection'] ) ? 'rtl' : 'ltr';
+
 		$styles = array(
 			'font-size'        => $font_size . 'px',
 			'color'            => $props['color'],
 			'text-align'       => $props['textAlign'],
+			'direction'        => $text_direction,
 			'font-family'      => $props['fontFamily'],
 			'line-height'      => $props['lineHeight'],
 			'letter-spacing'   => $props['letterSpacing'],
@@ -160,8 +170,157 @@ class TextBlock extends EmailBlock {
 				'color'       => $props['color'],
 			)
 		);
+		$content = $this->inject_list_alignment_styles( $content, (string) $props['textAlign'], $text_direction );
+		$content = $this->style_text_links( $content, (string) $props['color'] );
 
-		return "<div style=\"{$style_string}\">{$content}</div>";
+		return "<div dir=\"" . esc_attr( $text_direction ) . "\" style=\"{$style_string}\">{$content}</div>";
+	}
+
+	/**
+	 * Remove per-word color and font-size from inline styles.
+	 *
+	 * The block Font Color / fontSize props are the single source of truth.
+	 * Other styles (text-align, weight, decoration, coupon badge layout) stay.
+	 *
+	 * @param string $content HTML content
+	 * @return string
+	 */
+	private function strip_inline_color_and_size( string $content ): string {
+		$content = preg_replace_callback(
+			'/style\s*=\s*(["\'])(.*?)\1/i',
+			static function ( $matches ) {
+				$quote = $matches[1];
+				$decls = preg_split( '/;/', $matches[2] );
+				$kept  = array();
+				foreach ( $decls as $decl ) {
+					$decl = trim( $decl );
+					if ( '' === $decl ) {
+						continue;
+					}
+					if ( preg_match( '/^(color|font-size|-webkit-text-fill-color)\s*:/i', $decl ) ) {
+						continue;
+					}
+					$kept[] = $decl;
+				}
+				if ( empty( $kept ) ) {
+					return '';
+				}
+				return 'style=' . $quote . implode( '; ', $kept ) . $quote;
+			},
+			$content
+		);
+
+		if ( ! is_string( $content ) ) {
+			return '';
+		}
+
+		$unwrapped = preg_replace( '/<span\s*>(.*?)<\/span>/is', '$1', $content );
+		return is_string( $unwrapped ) ? $unwrapped : $content;
+	}
+
+	/**
+	 * Remove inline text-align from lists so they inherit the block alignment.
+	 *
+	 * Browsers often persist `text-align:left` on `<ol>`/`<ul>` after list
+	 * commands; Gmail then ignores it and uses the wrapper, so the builder and
+	 * the sent email disagree.
+	 *
+	 * @param string $content HTML content
+	 * @return string
+	 */
+	private function strip_list_inline_text_align( string $content ): string {
+		if ( false === stripos( $content, '<ol' ) && false === stripos( $content, '<ul' ) && false === stripos( $content, '<li' ) ) {
+			return $content;
+		}
+
+		$replaced = preg_replace_callback(
+			'/<(ol|ul|li)(\s[^>]*)?>/i',
+			static function ( $matches ) {
+				$tag   = $matches[1];
+				$attrs = $matches[2] ?? '';
+				if ( '' === $attrs || false === stripos( $attrs, 'text-align' ) ) {
+					return $matches[0];
+				}
+
+				$attrs = preg_replace_callback(
+					'/style\s*=\s*(["\'])(.*?)\1/i',
+					static function ( $style_matches ) {
+						$quote = $style_matches[1];
+						$decls = preg_split( '/;/', $style_matches[2] );
+						$kept  = array();
+						foreach ( $decls as $decl ) {
+							$decl = trim( $decl );
+							if ( '' === $decl ) {
+								continue;
+							}
+							if ( preg_match( '/^text-align\s*:/i', $decl ) ) {
+								continue;
+							}
+							$kept[] = $decl;
+						}
+						if ( empty( $kept ) ) {
+							return '';
+						}
+						return 'style=' . $quote . implode( '; ', $kept ) . $quote;
+					},
+					$attrs
+				);
+
+				return '<' . $tag . $attrs . '>';
+			},
+			$content
+		);
+
+		return is_string( $replaced ) ? $replaced : $content;
+	}
+
+	/**
+	 * Apply block alignment to lists so email clients match the canvas.
+	 *
+	 * @param string $content         HTML content
+	 * @param string $text_align      Block text-align
+	 * @param string $text_direction  ltr|rtl
+	 * @return string
+	 */
+	private function inject_list_alignment_styles( string $content, string $text_align, string $text_direction ): string {
+		if ( false === stripos( $content, '<ol' ) && false === stripos( $content, '<ul' ) ) {
+			return $content;
+		}
+
+		$align  = in_array( $text_align, array( 'left', 'center', 'right', 'justify' ), true ) ? $text_align : 'left';
+		$inside = in_array( $align, array( 'center', 'right', 'justify' ), true );
+		$pad    = ( 'rtl' === $text_direction ) ? 'padding-right' : 'padding-left';
+
+		$replaced = preg_replace_callback(
+			'/<(ol|ul)((?:\s+[^>]*)?)>/i',
+			function ( $matches ) use ( $align, $inside, $pad ) {
+				$tag   = $matches[1];
+				$attrs = $matches[2];
+				$extra = array(
+					'text-align: ' . esc_attr( $align ),
+					'list-style-position: ' . ( $inside ? 'inside' : 'outside' ),
+					$pad . ': 20px',
+				);
+
+				foreach ( array( 'text-align', 'list-style-position', $pad ) as $prop ) {
+					$attrs = preg_replace( '/' . preg_quote( $prop, '/' ) . '\s*:\s*[^;"\']+;?/i', '', $attrs );
+				}
+
+				$inject_str = implode( '; ', $extra );
+				if ( preg_match( '/style\s*=\s*"/i', $attrs ) ) {
+					$attrs = preg_replace( '/style\s*=\s*"/i', 'style="' . $inject_str . '; ', $attrs );
+					return '<' . $tag . $attrs . '>';
+				}
+				if ( preg_match( "/style\s*=\s*'/i", $attrs ) ) {
+					$attrs = preg_replace( "/style\s*=\s*'/i", "style='" . $inject_str . '; ', $attrs );
+					return '<' . $tag . $attrs . '>';
+				}
+				return '<' . $tag . $attrs . ' style="' . $inject_str . ';">';
+			},
+			$content
+		);
+
+		return is_string( $replaced ) ? $replaced : $content;
 	}
 
 	/**
@@ -194,12 +353,20 @@ class TextBlock extends EmailBlock {
 		}
 
 		$force_props = array( 'color', 'font-size', 'font-family' );
+		$block_tags  = array( 'p', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6' );
 
-		return preg_replace_callback(
-			'/<(p|div|h[1-6])((?:\s+[^>]*)?)>/i',
-			function ( $matches ) use ( $escaped, $force_props ) {
+		$replaced = preg_replace_callback(
+			'/<(p|div|h[1-6]|span|strong|b|em|i|u|s|strike|a|font|ol|ul|li)((?:\s+[^>]*)?)>/i',
+			function ( $matches ) use ( $escaped, $force_props, $block_tags ) {
 				$tag   = $matches[1];
 				$attrs = $matches[2];
+
+				// Theme → Links owns <a> styling. Forcing the text-block color/
+				// size onto anchors here made Send test email look like body
+				// copy instead of the Link Style sitting in the sidebar.
+				if ( 0 === strcasecmp( $tag, 'a' ) ) {
+					return $matches[0];
+				}
 
 				$inject = array();
 				foreach ( $escaped as $prop => $val ) {
@@ -211,7 +378,7 @@ class TextBlock extends EmailBlock {
 						$inject[] = $prop . ': ' . $val;
 					}
 				}
-				if ( ! preg_match( '/style\s*=\s*("[^"]*|\'[^\']*)margin/i', $attrs ) ) {
+				if ( in_array( strtolower( $tag ), $block_tags, true ) && ! preg_match( '/style\s*=\s*("[^"]*|\'[^\']*)margin/i', $attrs ) ) {
 					$inject[] = 'margin: 0';
 				}
 
@@ -234,6 +401,175 @@ class TextBlock extends EmailBlock {
 				return '<' . $tag . $attrs . ' style="' . $inject_str . ';">';
 			},
 			$content
+		);
+
+		return is_string( $replaced ) ? $replaced : $content;
+	}
+
+	/**
+	 * Text-block links: Theme → Links styles (font, color, size, spacing,
+	 * decoration). Gmail recolors bare `<a>` tags, so an inner span /
+	 * `<font color>` keeps the theme color. A `<u>` wrapper is not used —
+	 * it stacked a second underline on top of text-decoration.
+	 *
+	 * @param string $content       HTML content
+	 * @param string $fallback_color Block font color when theme color is empty
+	 * @return string
+	 */
+	private function style_text_links( string $content, string $fallback_color ): string {
+		if ( false === stripos( $content, '<a' ) ) {
+			return $content;
+		}
+
+		$settings    = $this->get_theme_link_settings();
+		$color       = esc_attr( ! empty( $settings['color'] ) ? (string) $settings['color'] : $fallback_color );
+		$link_style  = $this->build_theme_link_style( $settings, $color );
+		$outer_style = $this->build_theme_link_style( $settings, $color, 'none' );
+
+		$replaced = preg_replace_callback(
+			'/<a\b([^>]*)>(.*?)<\/a>/is',
+			static function ( $matches ) use ( $color, $link_style, $outer_style, $settings ) {
+				$attrs = $matches[1];
+				$inner = $matches[2];
+
+				$inner = preg_replace_callback(
+					'/style\s*=\s*(["\'])(.*?)\1/i',
+					static function ( $style_matches ) {
+						$quote = $style_matches[1];
+						$decls = preg_split( '/;/', $style_matches[2] );
+						$kept  = array();
+						foreach ( $decls as $decl ) {
+							$decl = trim( $decl );
+							if ( '' === $decl ) {
+								continue;
+							}
+							if ( preg_match( '/^(color|text-decoration|-webkit-text-fill-color|font-family|font-size|letter-spacing|font-weight|font-style)\s*:/i', $decl ) ) {
+								continue;
+							}
+							$kept[] = $decl;
+						}
+						if ( empty( $kept ) ) {
+							return '';
+						}
+						return 'style=' . $quote . implode( '; ', $kept ) . $quote;
+					},
+					$inner
+				);
+				if ( ! is_string( $inner ) ) {
+					$inner = $matches[2];
+				}
+				$link_html = $inner;
+
+				$attrs = preg_replace_callback(
+					'/style\s*=\s*(["\'])(.*?)\1/i',
+					static function ( $style_matches ) {
+						$quote = $style_matches[1];
+						$decls = preg_split( '/;/', $style_matches[2] );
+						$kept  = array();
+						foreach ( $decls as $decl ) {
+							$decl = trim( $decl );
+							if ( '' === $decl ) {
+								continue;
+							}
+							if ( preg_match( '/^(color|text-decoration|-webkit-text-fill-color|font-family|font-size|letter-spacing|font-weight|font-style)\s*:/i', $decl ) ) {
+								continue;
+							}
+							$kept[] = $decl;
+						}
+						if ( empty( $kept ) ) {
+							return '';
+						}
+						return 'style=' . $quote . implode( '; ', $kept ) . $quote;
+					},
+					$attrs
+				);
+
+				if ( preg_match( '/style\s*=\s*"/i', $attrs ) ) {
+					$attrs = preg_replace( '/style\s*=\s*"/i', 'style="' . $outer_style . '; ', $attrs );
+				} elseif ( preg_match( "/style\s*=\s*'/i", $attrs ) ) {
+					$attrs = preg_replace( "/style\s*=\s*'/i", "style='" . $outer_style . '; ', $attrs );
+				} else {
+					$attrs .= ' style="' . $outer_style . ';"';
+				}
+
+				$already_wrapped = (bool) preg_match( '/<font\b[^>]*\bcolor=/i', $inner );
+				if ( ! $already_wrapped ) {
+					// Underline only on the span. <a> + <font> also having
+					// text-decoration draws a second line in Gmail.
+					$inner  = '<span class="ds-text-link" style="' . $link_style . ';">';
+					$inner .= '<font color="' . $color . '" face="' . esc_attr( (string) ( $settings['font'] ?? 'Arial, sans-serif' ) ) . '" style="' . $outer_style . ';">' . $link_html . '</font>';
+					$inner .= '</span>';
+				}
+
+				return '<a' . $attrs . '>' . $inner . '</a>';
+			},
+			$content
+		);
+
+		return is_string( $replaced ) ? $replaced : $content;
+	}
+
+	/**
+	 * Theme link settings from the current email renderer.
+	 *
+	 * @return array
+	 */
+	private function get_theme_link_settings(): array {
+		$defaults = array(
+			'font'          => 'Arial, sans-serif',
+			'size'          => 16,
+			'letterSpacing' => '0px',
+			'color'         => '#458DC7',
+			'bold'          => false,
+			'italic'        => false,
+			'underline'     => true,
+			'strikethrough' => false,
+		);
+
+		global $doublescale_email_renderer;
+		if ( isset( $doublescale_email_renderer ) && method_exists( $doublescale_email_renderer, 'get_link_settings' ) ) {
+			$saved = $doublescale_email_renderer->get_link_settings();
+			if ( is_array( $saved ) && ! empty( $saved ) ) {
+				return wp_parse_args( $saved, $defaults );
+			}
+		}
+
+		return $defaults;
+	}
+
+	/**
+	 * @param array  $settings Theme link settings
+	 * @return string
+	 */
+	private function get_theme_link_decoration( array $settings ): string {
+		$parts = array();
+		if ( ! empty( $settings['underline'] ) ) {
+			$parts[] = 'underline';
+		}
+		if ( ! empty( $settings['strikethrough'] ) ) {
+			$parts[] = 'line-through';
+		}
+		return ! empty( $parts ) ? implode( ' ', $parts ) : 'none';
+	}
+
+	/**
+	 * @param array  $settings Theme link settings
+	 * @param string $color    Escaped color
+	 * @return string
+	 */
+	private function build_theme_link_style( array $settings, string $color, ?string $decoration = null ): string {
+		if ( null === $decoration ) {
+			$decoration = $this->get_theme_link_decoration( $settings );
+		}
+		return sprintf(
+			'font-family: %s; font-size: %spx; letter-spacing: %s; color: %s; font-weight: %s; font-style: %s; text-decoration: %s',
+			esc_attr( (string) ( $settings['font'] ?? 'Arial, sans-serif' ) ),
+			(int) ( $settings['size'] ?? 16 ),
+			esc_attr( (string) ( $settings['letterSpacing'] ?? '0px' ) ),
+			$color,
+			! empty( $settings['bold'] ) ? 'bold' : 'normal',
+			! empty( $settings['italic'] ) ? 'italic' : 'normal',
+			$decoration
 		);
 	}
 

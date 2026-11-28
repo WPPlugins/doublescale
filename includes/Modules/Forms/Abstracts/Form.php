@@ -16,6 +16,7 @@ defined( 'ABSPATH' ) || exit;
 
 use Exception;
 use DoubleScale\Modules\Contacts\Models\ContactModel;
+use DoubleScale\Modules\Contacts\Services\LeadRouter;
 use DoubleScale\Modules\Forms\Models\FormModel;
 use DoubleScale\Modules\Forms\Models\FormSubmissionModel;
 use DoubleScale\Core\Fields\ContactFields;
@@ -221,6 +222,7 @@ abstract class Form {
 			$contact_fields   = $this->get_contact_data();
 			$contact_data     = $contact_fields['fields'];
 			$custom_fields    = $contact_fields['custom_fields'];
+			$this->log_empty_mapped_email( $contact_data, $data );
 			$lists            = $this->form_data->data['lists'] ?? array();
 			$tags             = $this->form_data->data['tags'] ?? array();
 			$update_existing  = $this->form_data->data['update_existing_contact'] ?? false;
@@ -234,15 +236,40 @@ abstract class Form {
 				$contact_data['email_status'] = 'subscribed';
 			}
 
+			// Empty answers leave the contact's values alone unless the
+			// connection says otherwise, as in the automation path below.
+			if ( ! ( $this->form_data->data['update_blank_fields'] ?? false ) ) {
+				$contact_data = array_filter( $contact_data );
+			}
+
 			if ( ! $update_existing ) {
 				$contact = ContactModel::get_by_email( $contact_data['email'] ?? '' );
 				if ( $contact ) {
+					// The contact's fields stay as they are, but the connection's lists and tags
+					// still apply (they used to be skipped for anyone already in the CRM).
+					if ( ! empty( $lists ) ) {
+						$contact->add_lists( $lists );
+					}
+					if ( ! empty( $tags ) ) {
+						$contact->add_tags( $tags );
+					}
 					$this->save_form_submission( $data, $contact->id );
 					return;
 				}
 			}
 
-			$contact = ContactModel::createOrUpdate( $contact_data );
+			$contact = LeadRouter::with_context(
+				'form',
+				array(
+					'form_id'  => $this->form_data->id ?? null,
+					// Forms → this form → Assign to; none: the default rule.
+					'owner_id' => (int) ( $this->form_data->data['owner_id'] ?? 0 ),
+					'actor_id' => 0,
+				),
+				static function () use ( $contact_data ) {
+					return ContactModel::createOrUpdate( $contact_data );
+				}
+			);
 
 			if ( ! empty( $lists ) ) {
 				$contact->add_lists( $lists );
@@ -313,6 +340,35 @@ abstract class Form {
 				'external_entry_id' => $data['entry_id'] ?? null,
 			);
 
+			// Keep the answers too, so the submissions inbox and the contact's Forms tab can
+			// show what was sent (labels saved alongside, in case the form changes later).
+			$answers = $data['entry']['fields'] ?? null;
+			if ( is_array( $answers ) && doublescale_table_exists( 'form_submissions' ) ) {
+				$labels = array();
+				foreach ( (array) ( $data['fields'] ?? array() ) as $key => $field ) {
+					$labels[ $key ] = array(
+						'label' => is_array( $field ) ? (string) ( $field['label'] ?? $key ) : (string) $field,
+						'type'  => is_array( $field ) ? (string) ( $field['type'] ?? 'text' ) : 'text',
+					);
+				}
+				$submission_data['status']  = 'complete';
+				$submission_data['answers'] = array_map(
+					static function ( $value ) {
+						if ( is_scalar( $value ) || null === $value ) {
+							return is_string( $value ) ? sanitize_textarea_field( $value ) : $value;
+						}
+						return is_array( $value ) ? array_map( static function ( $item ) {
+							return is_scalar( $item ) ? sanitize_text_field( (string) $item ) : '';
+						}, $value ) : '';
+					},
+					$answers
+				);
+				$submission_data['meta']    = array(
+					'fields' => $labels,
+					'source' => $this->slug,
+				);
+			}
+
 			FormSubmissionModel::create( $submission_data );
 
 			do_action( 'doublescale_form_submitted', $contact_id );
@@ -338,6 +394,40 @@ abstract class Form {
 	 *
 	 * @return array
 	 */
+	/**
+	 * Log when mapping produced no email so skipped fields are visible.
+	 *
+	 * @param array<string,mixed> $contact_data Mapped contact fields.
+	 * @param array<string,mixed> $submission   Raw submission.
+	 * @param int|null            $automation_id Automation id when mapping ran from a workflow.
+	 * @param array<string,mixed>|null $mapped_fields Mapping used for this run.
+	 * @return void
+	 */
+	protected function log_empty_mapped_email( $contact_data, $submission, $automation_id = null, $mapped_fields = null ) {
+		$email = isset( $contact_data['email'] ) ? trim( (string) $contact_data['email'] ) : '';
+		if ( '' !== $email ) {
+			return;
+		}
+
+		$mapped = is_array( $mapped_fields ) ? $mapped_fields : array();
+		if ( empty( $mapped ) && $this->form_data && isset( $this->form_data->data['mapped_fields'] ) && is_array( $this->form_data->data['mapped_fields'] ) ) {
+			$mapped = $this->form_data->data['mapped_fields'];
+		}
+
+		doublescale_get_logger()->warning(
+			__( 'Form mapping produced no email; contact may not be created', 'doublescale' ),
+			array(
+				'code'           => 'form_mapping_empty_email',
+				'source'         => $this->slug,
+				'automation_id'  => $automation_id,
+				'mapped_fields'  => $mapped,
+				'contact_keys'   => array_keys( $contact_data ),
+				'answer_keys'    => array_keys( $submission['entry']['fields'] ?? array() ),
+				'question_keys'  => array_keys( $submission['fields'] ?? array() ),
+			)
+		);
+	}
+
 	public function get_contact_data() {
 		$mapped_fields = $this->form_data->data['mapped_fields'] ?? array();
 
@@ -384,7 +474,7 @@ abstract class Form {
 				if ( ! isset( $entry['fields'][ $contact_field ] ) || ! isset( $fields[ $contact_field ] ) ) {
 					continue;
 				}
-				$raw_value = $entry['fields'][ $contact_field ];
+				$raw_value = $this->normalize_mapped_value( $entry['fields'][ $contact_field ], (string) $contact_field, $fields[ $contact_field ], $contact_fields[ $form_field ] );
 			}
 
 			if ( ! class_exists( $contact_fields[ $form_field ]['type'] ) ) {
@@ -421,6 +511,24 @@ abstract class Form {
 		);
 	}
 
+
+	/**
+	 * Translate a form answer into what the mapped contact field expects.
+	 *
+	 * Form plugins phrase some answers their own way (a consent block answers with its label, for
+	 * instance). A form class overrides this for those; by default the answer is used as it is.
+	 *
+	 * @since 1.5.2
+	 *
+	 * @param mixed  $value           The answer as the form plugin reported it.
+	 * @param string $source_field_id The form field's id.
+	 * @param array  $source_field    The form field's definition (label, type).
+	 * @param array  $target_field    The contact field's definition (name, type, is_custom).
+	 * @return mixed
+	 */
+	protected function normalize_mapped_value( $value, $source_field_id, $source_field, $target_field ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.Found, Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- overridable hook.
+		return $value;
+	}
 
 	/**
 	 * Check if value contains form merge tags
@@ -587,6 +695,7 @@ abstract class Form {
 			$contact_fields         = $this->get_contact_fields( $mapped_fields );
 			$custom_fields          = $contact_fields['custom_fields'];
 			$contact_data           = $contact_fields['fields'];
+			$this->log_empty_mapped_email( $contact_data, $this->submission, $automation->id ?? null, $mapped_fields );
 			$contact_data['source'] = $this->slug;
 			$make_as_subscriber     = $automation->get_setting( 'mark_as_subscribed', false );
 			$update_blank_fields    = $automation->get_setting( 'update_blank_fields', false );
@@ -607,12 +716,29 @@ abstract class Form {
 			if ( ! $update_existing ) {
 				$contact = ContactModel::get_by_email( $contact_data['email'] ?? '' );
 				if ( $contact ) {
+					if ( ! empty( $lists ) ) {
+						$contact->add_lists( $lists );
+					}
+					if ( ! empty( $tags ) ) {
+						$contact->add_tags( $tags );
+					}
 					$this->save_form_submission( $this->submission, $contact->id );
 					return $contact;
 				}
 			}
 
-			$contact = ContactModel::createOrUpdate( $contact_data );
+			$contact = LeadRouter::with_context(
+				'form',
+				array(
+					'form_id'  => $this->form_data->id ?? null,
+					// Forms → this form → Assign to; none: the default rule.
+					'owner_id' => (int) ( $this->form_data->data['owner_id'] ?? 0 ),
+					'actor_id' => 0,
+				),
+				static function () use ( $contact_data ) {
+					return ContactModel::createOrUpdate( $contact_data );
+				}
+			);
 
 			if ( ! empty( $lists ) ) {
 				$contact->add_lists( $lists );

@@ -13,6 +13,7 @@ namespace DoubleScale\Modules\Automations\Rest\Controllers;
 
 defined( 'ABSPATH' ) || exit;
 
+use DoubleScale\Modules\Tracking\DeliveryRates;
 use DoubleScale\Core\UserRoles\Permissions;
 use WP_Error;
 use WP_REST_Request;
@@ -23,7 +24,14 @@ use DoubleScale\Modules\Automations\Models\AutomationStepModel;
 use DoubleScale\Modules\Tracking\Models\CommunicationTrackingModel;
 use DoubleScale\Core\Constants\TrackingStatus;
 use DoubleScale\Modules\Automations\Services\ActionsManager;
+use DoubleScale\Modules\Automations\Services\GoalsManager;
 use DoubleScale\Modules\Automations\Services\VersionManager;
+use DoubleScale\Modules\Contacts\Models\ContactModel;
+use DoubleScale\Modules\Emails\EmailAttachmentResolver;
+use DoubleScale\Modules\Emails\EmailRenderer;
+use DoubleScale\Modules\Emails\EmailTrackingHelper;
+use DoubleScale\Modules\Emails\Emails;
+use DoubleScale\Core\MergeTags\MergeTagsManager;
 
 /**
  * RestAutomationStepController class
@@ -126,6 +134,94 @@ class RestAutomationStepController extends RestController {
 					'methods'             => WP_REST_Server::CREATABLE,
 					'callback'            => array( $this, 'duplicate_item' ),
 					'permission_callback' => array( $this, 'create_item_permissions_check' ),
+				),
+			)
+		);
+
+		// Send a test email for a "Send Email" action. Content-based (no step id)
+		// so it also works while the step is still unsaved in the builder.
+		register_rest_route(
+			$this->namespace,
+			'/' . $this->rest_base . '/send-test-email',
+			array(
+				array(
+					'methods'             => WP_REST_Server::CREATABLE,
+					'callback'            => array( $this, 'send_test_email' ),
+					'permission_callback' => array( $this, 'update_item_permissions_check' ),
+					'args'                => array(
+						'emails'     => array(
+							'description' => __( 'Array of email addresses to send test emails to', 'doublescale' ),
+							'type'        => 'array',
+							'items'       => array( 'type' => 'string' ),
+							'required'    => true,
+						),
+						'subject'    => array(
+							'description' => __( 'Email subject', 'doublescale' ),
+							'type'        => 'string',
+							'required'    => false,
+						),
+						'body'       => array(
+							'description' => __( 'Email body: builder JSON or raw HTML', 'doublescale' ),
+							'type'        => 'string',
+							'required'    => true,
+						),
+						'from_name'  => array(
+							'description' => __( 'From name', 'doublescale' ),
+							'type'        => 'string',
+							'required'    => false,
+						),
+						'from_email' => array(
+							'description' => __( 'From email address', 'doublescale' ),
+							'type'        => 'string',
+							'required'    => false,
+						),
+						'reply_to'   => array(
+							'description' => __( 'Reply-to address', 'doublescale' ),
+							'type'        => 'string',
+							'required'    => false,
+						),
+					),
+				),
+			)
+		);
+
+		// Renders builder content straight from the request, so the device
+		// preview works for steps that are still unsaved in the builder (the
+		// template render endpoint can only read already-saved templates).
+		register_rest_route(
+			$this->namespace,
+			'/' . $this->rest_base . '/preview-email',
+			array(
+				array(
+					'methods'             => WP_REST_Server::CREATABLE,
+					'callback'            => array( $this, 'preview_email' ),
+					'permission_callback' => array( $this, 'update_item_permissions_check' ),
+					'args'                => array(
+						'body' => array(
+							'description' => __( 'Email body: builder JSON or raw HTML', 'doublescale' ),
+							'type'        => 'string',
+							'required'    => true,
+						),
+					),
+				),
+			)
+		);
+
+		register_rest_route(
+			$this->namespace,
+			'/' . $this->rest_base . '/(?P<id>[\d]+)/toggle',
+			array(
+				array(
+					'methods'             => WP_REST_Server::EDITABLE,
+					'callback'            => array( $this, 'toggle_item' ),
+					'permission_callback' => array( $this, 'update_item_permissions_check' ),
+					'args'                => array(
+						'enabled' => array(
+							'description' => __( 'Whether the step should run. False disables it without deleting it.', 'doublescale' ),
+							'type'        => 'boolean',
+							'required'    => true,
+						),
+					),
 				),
 			)
 		);
@@ -323,7 +419,7 @@ class RestAutomationStepController extends RestController {
 	 */
 	public function update_item( $request ) {
 		try {
-			doublescale_get_logger()->error(
+			doublescale_get_logger()->debug(
 				'REST: update_item called for automation step',
 				array(
 					'step_id'   => $request->get_param( 'id' ),
@@ -340,7 +436,7 @@ class RestAutomationStepController extends RestController {
 
 			$step_data = $this->prepare_step( $request );
 
-			doublescale_get_logger()->error(
+			doublescale_get_logger()->debug(
 				'REST: About to save automation step',
 				array(
 					'step_id'          => $automation_step->id,
@@ -357,7 +453,7 @@ class RestAutomationStepController extends RestController {
 
 			$this->snapshot_version( $automation_step, __( 'Edited step', 'doublescale' ) );
 
-			doublescale_get_logger()->error(
+			doublescale_get_logger()->debug(
 				'REST: After save automation step',
 				array(
 					'step_id'          => $automation_step->id,
@@ -403,7 +499,7 @@ class RestAutomationStepController extends RestController {
 			if ( 'draft' === $automation_step->status ) {
 				$automation_step->delete();
 			} else {
-				$automation_step->status = 'deleted';
+				$automation_step->status = AutomationStepModel::STATUS_DELETED;
 				$automation_step->save();
 			}
 
@@ -416,6 +512,57 @@ class RestAutomationStepController extends RestController {
 			return new WP_REST_Response( null, 204 );
 		} catch ( \Exception $e ) {
 			return new WP_Error( 'rest_automation_step_delete_error', $e->getMessage(), array( 'status' => 500 ) );
+		}
+	}
+
+	/**
+	 * Enable or disable an Automation Step.
+	 *
+	 * A disabled step stays in the workflow and keeps its settings, but the
+	 * engine skips it, so contacts flow straight through to the next active
+	 * step. Trigger and end_automation steps cannot be toggled.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param WP_REST_Request $request The request object.
+	 *
+	 * @return WP_REST_Response|WP_Error
+	 */
+	public function toggle_item( $request ) {
+		try {
+			$automation_step = AutomationStepModel::find( $request->get_param( 'id' ) );
+
+			if ( ! $automation_step ) {
+				return new WP_Error( 'rest_automation_step_not_found', __( 'Automation Step not found', 'doublescale' ), array( 'status' => 404 ) );
+			}
+
+			if ( in_array( $automation_step->type, array( 'trigger', 'end_automation' ), true ) ) {
+				return new WP_Error(
+					'rest_automation_step_not_toggleable',
+					__( 'This step cannot be enabled or disabled.', 'doublescale' ),
+					array( 'status' => 400 )
+				);
+			}
+
+			if ( AutomationStepModel::STATUS_DELETED === $automation_step->status ) {
+				return new WP_Error( 'rest_automation_step_not_found', __( 'Automation Step not found', 'doublescale' ), array( 'status' => 404 ) );
+			}
+
+			$enabled = (bool) $request->get_param( 'enabled' );
+
+			$automation_step->status = $enabled
+				? AutomationStepModel::STATUS_ACTIVE
+				: AutomationStepModel::STATUS_DISABLED;
+			$automation_step->save();
+
+			$this->snapshot_version(
+				$automation_step,
+				$enabled ? __( 'Enabled step', 'doublescale' ) : __( 'Disabled step', 'doublescale' )
+			);
+
+			return new WP_REST_Response( $automation_step, 200 );
+		} catch ( \Exception $e ) {
+			return new WP_Error( 'rest_automation_step_toggle_error', $e->getMessage(), array( 'status' => 500 ) );
 		}
 	}
 
@@ -575,7 +722,7 @@ class RestAutomationStepController extends RestController {
 
 		$query = AutomationStepModel::where( 'automation_id', $reference->automation_id )
 			->where( 'parent_id', $parent_id )
-			->where( 'status', '!=', 'deleted' )
+			->where( 'status', '!=', AutomationStepModel::STATUS_DELETED )
 			->where( 'order', '>=', $insert_order );
 
 		if ( $parent_id > 0 ) {
@@ -603,7 +750,7 @@ class RestAutomationStepController extends RestController {
 
 		if ( 'condition' === $step->type ) {
 			$children = AutomationStepModel::where( 'parent_id', $step->id )
-				->where( 'status', 'active' )
+				->whereIn( 'status', AutomationStepModel::EDITABLE_STATUSES )
 				->orderBy( 'order' )
 				->get();
 
@@ -782,7 +929,19 @@ class RestAutomationStepController extends RestController {
 	 * @return AutomationStepModel
 	 */
 	private function resolve_action_label( $step ) {
-		if ( ! empty( $step->action ) && ( 'action' === $step->type || 'delay' === $step->type || 'goal' === $step->type ) ) {
+		// Goals live in their own registry; the canvas reads their name from _goal_label.
+		if ( ! empty( $step->action ) && 'goal' === $step->type ) {
+			try {
+				$settings                = $step->settings ?: array();
+				$settings['_goal_label'] = GoalsManager::instance()->get_goal( $step->action )->name;
+				$step->settings          = $settings;
+				$step->save();
+			} catch ( \Exception $e ) {
+				// Goal not registered — keep slug as label
+			}
+			return $step;
+		}
+		if ( ! empty( $step->action ) && ( 'action' === $step->type || 'delay' === $step->type ) ) {
 			try {
 				$action                    = ActionsManager::instance()->get_action( $step->action );
 				$settings                  = $step->settings ?: array();
@@ -837,6 +996,242 @@ class RestAutomationStepController extends RestController {
 	}
 
 	/**
+	 * Send a test email for a "Send Email" automation action.
+	 *
+	 * Mirrors the campaign builder's test send, but takes the content from the
+	 * request instead of a saved template: an automation step's body lives in
+	 * the builder's local state and may not be persisted yet.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param WP_REST_Request $request The request object.
+	 *
+	 * @return WP_REST_Response|WP_Error
+	 */
+
+	/**
+	 * Render builder content to email HTML for the device preview.
+	 *
+	 * Takes the body from the request for the same reason send_test_email()
+	 * does: the step's content may still be unsaved. Rendering goes through the
+	 * same EmailRenderer the real send uses, so the preview shows the actual
+	 * email markup — including the responsive CSS — rather than an approximation.
+	 *
+	 * No contact is passed, so merge tags stay unresolved; this is a layout
+	 * preview, not a per-recipient one.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param WP_REST_Request $request The request object.
+	 *
+	 * @return WP_REST_Response|WP_Error
+	 */
+	public function preview_email( $request ) {
+		try {
+			$body = $request->get_param( 'body' );
+
+			if ( empty( $body ) ) {
+				return new WP_Error(
+					'missing_body',
+					__( 'Email body is empty. Add content in the builder before previewing.', 'doublescale' ),
+					array( 'status' => 400 )
+				);
+			}
+
+			// The body arrives either as builder JSON ({"type":"builder","value":{...}})
+			// or as raw HTML. Only the former needs rendering.
+			$builder_data = null;
+			$decoded      = is_array( $body ) ? $body : json_decode( (string) $body, true );
+			if ( is_array( $decoded ) ) {
+				if ( isset( $decoded['type'] ) && 'builder' === $decoded['type'] && isset( $decoded['value'] ) ) {
+					$builder_data = $decoded['value'];
+				} elseif ( isset( $decoded['sections'] ) ) {
+					$builder_data = $decoded;
+				}
+			}
+
+			if ( null !== $builder_data ) {
+				$renderer = new EmailRenderer();
+				$html     = $renderer->render_from_builder_data( $builder_data );
+			} else {
+				// Raw HTML body — preview it as-is.
+				$html = $body;
+			}
+
+			return new WP_REST_Response( array( 'html' => $html ), 200 );
+		} catch ( \Throwable $e ) {
+			return new WP_Error(
+				'preview_failed',
+				__( 'Failed to render the preview.', 'doublescale' ),
+				array( 'status' => 500 )
+			);
+		}
+	}
+
+	/**
+	 * Send a test email for an automation step.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param WP_REST_Request $request The request object.
+	 *
+	 * @return WP_REST_Response|WP_Error
+	 */
+	public function send_test_email( $request ) {
+		try {
+			$emails = $request->get_param( 'emails' );
+
+			if ( empty( $emails ) || ! is_array( $emails ) ) {
+				return new WP_Error( 'invalid_emails', __( 'Please provide an array of email addresses', 'doublescale' ), array( 'status' => 400 ) );
+			}
+
+			$invalid_emails = array();
+			foreach ( $emails as $email ) {
+				if ( ! is_email( $email ) ) {
+					$invalid_emails[] = $email;
+				}
+			}
+
+			if ( ! empty( $invalid_emails ) ) {
+				return new WP_Error(
+					'invalid_emails',
+					sprintf(
+						/* translators: %s: comma-separated list of invalid email addresses */
+						__( 'Invalid email address(es): %s', 'doublescale' ),
+						implode( ', ', $invalid_emails )
+					),
+					array( 'status' => 400 )
+				);
+			}
+
+			$body = $request->get_param( 'body' );
+
+			if ( empty( $body ) ) {
+				return new WP_Error( 'missing_body', __( 'Email body is empty. Add content in the builder before sending a test.', 'doublescale' ), array( 'status' => 400 ) );
+			}
+
+			$subject    = $request->get_param( 'subject' );
+			$subject    = ! empty( $subject ) ? $subject : __( 'Test Email', 'doublescale' );
+			$from_name  = $request->get_param( 'from_name' ) ?: get_option( 'blogname' );
+			$from_email = $request->get_param( 'from_email' ) ?: get_option( 'admin_email' );
+			$reply_to   = $request->get_param( 'reply_to' );
+
+			// The body arrives either as builder JSON ({"type":"builder","value":{...}})
+			// or as raw HTML. Only the former needs rendering. REST may already
+			// have decoded a JSON object into an array.
+			$builder_data = null;
+			$decoded      = is_array( $body ) ? $body : json_decode( (string) $body, true );
+			if ( is_array( $decoded ) ) {
+				if ( isset( $decoded['type'] ) && 'builder' === $decoded['type'] && isset( $decoded['value'] ) ) {
+					$builder_data = $decoded['value'];
+				} elseif ( isset( $decoded['sections'] ) ) {
+					$builder_data = $decoded;
+				}
+			}
+
+			$sent_count    = 0;
+			$failed_count  = 0;
+			$failed_emails = array();
+			$last_detail   = '';
+
+			$attachment_paths = array();
+			if ( null !== $builder_data && ! empty( $builder_data['attachments'] ) ) {
+				$attachment_paths = EmailAttachmentResolver::resolve_paths( $builder_data['attachments'] );
+			} elseif ( $request->get_param( 'attachments' ) ) {
+				$attachment_paths = EmailAttachmentResolver::resolve_paths(
+					(array) $request->get_param( 'attachments' )
+				);
+			}
+
+			foreach ( $emails as $recipient_email ) {
+				$email_sender               = new Emails();
+				$email_sender->from_address = $from_email;
+				$email_sender->from_name    = $from_name;
+				if ( ! empty( $reply_to ) && is_email( $reply_to ) ) {
+					$email_sender->reply_to = $reply_to;
+				}
+
+				// Merge tags resolve against the recipient when they are a known contact.
+				$contact = ContactModel::get_by_email( $recipient_email ) ?? null;
+
+				if ( null !== $builder_data ) {
+					$renderer     = new EmailRenderer();
+					$body_content = $renderer->render_from_builder_data( $builder_data, $contact );
+				} else {
+					$body_content = MergeTagsManager::instance()->process_merge_tags( $body, $contact );
+				}
+
+				if ( empty( $body_content ) ) {
+					++$failed_count;
+					$failed_emails[] = $recipient_email;
+					continue;
+				}
+
+				$processed_subject = MergeTagsManager::instance()->process_merge_tags( $subject, $contact );
+				$body_content      = EmailTrackingHelper::prepare_test_email_body( $body_content, $recipient_email, $contact );
+
+				if ( $email_sender->send( $recipient_email, $processed_subject, $body_content, $attachment_paths ) ) {
+					++$sent_count;
+				} else {
+					++$failed_count;
+					$failed_emails[] = $recipient_email;
+					$detail          = Emails::get_last_send_failure_detail();
+					if ( '' !== $detail ) {
+						$last_detail = $detail;
+					}
+				}
+			}
+
+			if ( $sent_count > 0 && 0 === $failed_count ) {
+				return new WP_REST_Response(
+					array(
+						'success'    => true,
+						'message'    => sprintf(
+							/* translators: %d: number of emails sent */
+							_n(
+								'Test email sent successfully to %d recipient',
+								'Test emails sent successfully to %d recipients',
+								$sent_count,
+								'doublescale'
+							),
+							$sent_count
+						),
+						'sent_count' => $sent_count,
+					),
+					200
+				);
+			}
+
+			if ( $sent_count > 0 ) {
+				return new WP_REST_Response(
+					array(
+						'success'       => true,
+						'message'       => sprintf(
+							/* translators: 1: number of successful sends, 2: number of failures */
+							__( 'Test emails sent: %1$d succeeded, %2$d failed', 'doublescale' ),
+							$sent_count,
+							$failed_count
+						),
+						'sent_count'    => $sent_count,
+						'failed_count'  => $failed_count,
+						'failed_emails' => $failed_emails,
+					),
+					200
+				);
+			}
+
+			$message = __( 'Failed to send test email', 'doublescale' );
+			if ( '' !== $last_detail ) {
+				$message .= ' ' . $last_detail;
+			}
+
+			return new WP_Error( 'send_failed', $message, array( 'status' => 500 ) );
+		} catch ( \Exception $e ) {
+			return new WP_Error( 'error', $e->getMessage(), array( 'status' => 500 ) );
+		}
+	}
+
+	/**
 	 * Get analytics for an Automation Step
 	 *
 	 * @since 1.0.0
@@ -885,19 +1280,26 @@ class RestAutomationStepController extends RestController {
 					SUM(CASE WHEN {$tracking_table}.clicked = 1 AND {$tracking_table}.status = ? THEN 1 ELSE 0 END) as clicked_count,
 					SUM(CASE WHEN {$tracking_table}.status = ? THEN 1 ELSE 0 END) as delivered_count,
 					SUM(CASE WHEN {$tracking_table}.status = ? THEN 1 ELSE 0 END) as read_count,
+					SUM(CASE WHEN {$tracking_table}.status = ? THEN 1 ELSE 0 END) as failed_count,
 					SUM(CASE WHEN contacts.{$status_column} = 'unsubscribed' THEN 1 ELSE 0 END) as unsubscribed_count
 				",
-					array( TrackingStatus::SENT, TrackingStatus::SENT, TrackingStatus::SENT, TrackingStatus::DELIVERED, TrackingStatus::READ )
+					array( TrackingStatus::SENT, TrackingStatus::SENT, TrackingStatus::SENT, TrackingStatus::DELIVERED, TrackingStatus::READ, TrackingStatus::FAILED )
 				)
 				->first();
 
 			// Extract metrics.
-			$total_sent   = (int) $analytics_raw->total_sent;
 			$opened       = (int) $analytics_raw->opened_count;
 			$clicked      = (int) $analytics_raw->clicked_count;
 			$delivered    = (int) $analytics_raw->delivered_count;
 			$read         = (int) $analytics_raw->read_count;
 			$unsubscribed = (int) $analytics_raw->unsubscribed_count;
+
+			// A message's status moves past "sent" once delivered or read, so
+			// "sent" is every message the provider accepted — not only those
+			// still at SENT, which left a step whose messages were all read
+			// reporting nothing sent. Email never leaves SENT: unchanged.
+			$rates      = DeliveryRates::from_counts( (int) $analytics_raw->total_sent, $delivered, $read, (int) $analytics_raw->failed_count );
+			$total_sent = $rates['accepted'];
 
 			// If no messages sent, return zero analytics.
 			if ( 0 === $total_sent ) {
@@ -922,8 +1324,8 @@ class RestAutomationStepController extends RestController {
 			// Calculate rates as percentages.
 			$open_rate         = $total_sent > 0 ? round( ( $opened / $total_sent ) * 100, 2 ) : 0;
 			$click_rate        = $total_sent > 0 ? round( ( $clicked / $total_sent ) * 100, 2 ) : 0;
-			$delivery_rate     = $total_sent > 0 ? round( ( $delivered / $total_sent ) * 100, 2 ) : 0;
-			$read_rate         = $total_sent > 0 ? round( ( $read / $total_sent ) * 100, 2 ) : 0;
+			$delivery_rate     = $rates['delivery_rate'];
+			$read_rate         = $rates['read_rate'];
 			$unsubscribed_rate = $total_sent > 0 ? round( ( $unsubscribed / $total_sent ) * 100, 2 ) : 0;
 
 			$analytics = array(
@@ -956,7 +1358,7 @@ class RestAutomationStepController extends RestController {
 	 * @return bool|WP_Error
 	 */
 	public function create_item_permissions_check( $request ) {
-		return Permissions::has_crm_manager_access();
+		return $this->can_edit_owning_automation( $request );
 	}
 
 	/**
@@ -969,7 +1371,7 @@ class RestAutomationStepController extends RestController {
 	 * @return bool|WP_Error
 	 */
 	public function get_item_permissions_check( $request ) {
-		return Permissions::has_crm_manager_access();
+		return $this->can_edit_owning_automation( $request );
 	}
 
 	/**
@@ -982,7 +1384,7 @@ class RestAutomationStepController extends RestController {
 	 * @return bool|WP_Error
 	 */
 	public function update_item_permissions_check( $request ) {
-		return Permissions::has_crm_manager_access();
+		return $this->can_edit_owning_automation( $request );
 	}
 
 	/**
@@ -995,6 +1397,29 @@ class RestAutomationStepController extends RestController {
 	 * @return bool|WP_Error
 	 */
 	public function delete_item_permissions_check( $request ) {
-		return Permissions::has_crm_manager_access();
+		return $this->can_edit_owning_automation( $request );
+	}
+
+	/**
+	 * The step in the route (or, when creating one, the workflow it joins)
+	 * belongs to a workflow the user may change (every workflow for managers,
+	 * their own for Automation Agents). Missing records pass, so the handler
+	 * can answer 404.
+	 *
+	 * @param WP_REST_Request $request Request object.
+	 * @return bool
+	 */
+	private function can_edit_owning_automation( $request ) {
+		if ( ! Permissions::can_access_automations() ) {
+			return false;
+		}
+		if ( null !== $request->get_param( 'id' ) ) {
+			$record = AutomationStepModel::find( (int) $request->get_param( 'id' ) );
+			return ! $record || Permissions::can_edit_automation( (int) $record->automation_id );
+		}
+		if ( null !== $request->get_param( 'automation_id' ) ) {
+			return Permissions::can_edit_automation( (int) $request->get_param( 'automation_id' ) );
+		}
+		return true;
 	}
 }

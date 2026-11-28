@@ -19,6 +19,8 @@ use WP_REST_Request;
 use WP_REST_Response;
 use WP_REST_Server;
 use DoubleScale\Core\Abstracts\RestController;
+use DoubleScale\Modules\Contacts\ImportExport\CsvDelimiter;
+use DoubleScale\Modules\Contacts\ImportExport\CsvEncoding;
 use DoubleScale\Modules\Contacts\ImportExport\Security;
 use DoubleScale\Modules\Contacts\ImportExport\Importers\Manager;
 
@@ -143,6 +145,11 @@ class RestImportExportController extends RestController {
 							'required' => false,
 							'type'     => 'string',
 						),
+						'assign_owner_id'       => array(
+							'description' => __( 'Manager only: the team member imported contacts are assigned to. Agents always import under their own name.', 'doublescale' ),
+							'required'    => false,
+							'type'        => 'integer',
+						),
 						'update_existing'       => array(
 							'required' => false,
 							'type'     => 'boolean',
@@ -224,6 +231,11 @@ class RestImportExportController extends RestController {
 					array(
 						'methods'             => WP_REST_Server::READABLE,
 						'callback'            => function ( $request ) use ( $importer ) {
+							// A plugin importer (FluentCRM, FunnelKit, MemberPress,
+							// WooCommerce) reads that plugin's tables: only while it is active.
+							if ( method_exists( $importer, 'is_active' ) && ! $importer->is_active() ) {
+								return new WP_Error( 'importer_unavailable', __( 'This importer\'s plugin is not active on this site.', 'doublescale' ), array( 'status' => 404 ) );
+							}
 							try {
 								$credentials = $request->get_param( 'credentials' ) ?? array();
 								$importer->set_credentials( $credentials );
@@ -231,7 +243,8 @@ class RestImportExportController extends RestController {
 
 								return new WP_REST_Response( $fields, 200 );
 							} catch ( Exception $e ) {
-								return new WP_Error( 'importer_error', $e->getMessage(), array( 'status' => 500 ) );
+								// Missing or wrong credentials: the request's problem, not the server's.
+								return new WP_Error( 'importer_error', $e->getMessage(), array( 'status' => 400 ) );
 							}
 						},
 						'permission_callback' => array( $this, 'import_export_permissions_check' ),
@@ -579,6 +592,8 @@ class RestImportExportController extends RestController {
 			return new WP_Error( 'move_error', 'Failed to move file', array( 'status' => 500 ) );
 		}
 
+		CsvEncoding::ensure_file_is_utf8( $file_path );
+
 		$header_columns = $this->get_header_columns( $file_path );
 
 		return new WP_REST_Response(
@@ -608,9 +623,13 @@ class RestImportExportController extends RestController {
 
 		$contents = $wp_filesystem->get_contents( $file_path );
 		if ( false !== $contents ) {
-			$lines = explode( "\n", $contents );
+			$contents = CsvEncoding::to_utf8( $contents );
+			$lines    = explode( "\n", $contents );
 			if ( ! empty( $lines[0] ) ) {
-				return str_getcsv( $lines[0] );
+				// Same delimiter the importer will use, so the mapped column
+				// names line up with the headers League reads on import.
+				$delimiter = CsvDelimiter::detect( $lines[0] );
+				return str_getcsv( $lines[0], $delimiter, '"', '\\' );
 			}
 		}
 
@@ -643,9 +662,11 @@ class RestImportExportController extends RestController {
 		$credentials           = $request->get_param( 'credentials' ) ?? array();
 		$membership_filter     = $request->get_param( 'membership_filter' ) ?? array();
 		$phone_is_whatsapp     = $request->get_param( 'phone_is_whatsapp' );
+		$assign_owner_id       = (int) $request->get_param( 'assign_owner_id' );
 		$result                = array();
 
 		$args = array(
+			'assign_owner_id'       => $assign_owner_id,
 			'offset'                => $offset,
 			'cursor'                => $cursor,
 			'status'                => $status,
@@ -668,9 +689,21 @@ class RestImportExportController extends RestController {
 			$importer = new $importer( $args );
 			$result   = $importer->import();
 
+			if ( is_wp_error( $result ) ) {
+				return $result;
+			}
+
 			return new WP_REST_Response( $result, 200 );
-		} catch ( Exception $e ) {
-			return new WP_Error( 'import_error', $e->getMessage(), array( 'status' => 500 ) );
+		} catch ( \Throwable $e ) {
+			return new WP_Error(
+				'import_error',
+				sprintf(
+					/* translators: %s: underlying error */
+					__( 'Import stopped unexpectedly: %s. Contacts already processed stay in your list. Re-import the same file with “Update existing contacts” enabled to continue.', 'doublescale' ),
+					$e->getMessage()
+				),
+				array( 'status' => 500 )
+			);
 		}
 	}
 
@@ -684,6 +717,8 @@ class RestImportExportController extends RestController {
 	 * @return bool|WP_Error
 	 */
 	public function import_export_permissions_check( $request ) {
-		return Permissions::has_sales_manager_access();
+		// A CRM Agent imports contacts under their own ownership and exports
+		// only the contacts they own (Export scopes the query).
+		return Permissions::has_sales_manager_access() || Permissions::is_crm_agent();
 	}
 }

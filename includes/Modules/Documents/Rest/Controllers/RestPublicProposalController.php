@@ -22,6 +22,7 @@ use WP_Error;
 use WP_REST_Request;
 use WP_REST_Response;
 use WP_REST_Server;
+use DoubleScale\Modules\Portal\Services\ClientSeen;
 
 /**
  * RestPublicProposalController class.
@@ -39,7 +40,7 @@ class RestPublicProposalController extends RestController {
 	public function register_routes() {
 		register_rest_route(
 			$this->namespace,
-			'/' . $this->rest_base . '/(?P<hash>[a-f0-9]{32})',
+			'/' . $this->rest_base . '/(?P<hash>[A-Za-z0-9]{32})',
 			array(
 				array(
 					'methods'             => WP_REST_Server::READABLE,
@@ -51,7 +52,7 @@ class RestPublicProposalController extends RestController {
 
 		register_rest_route(
 			$this->namespace,
-			'/' . $this->rest_base . '/(?P<hash>[a-f0-9]{32})/accept',
+			'/' . $this->rest_base . '/(?P<hash>[A-Za-z0-9]{32})/accept',
 			array(
 				array(
 					'methods'             => WP_REST_Server::CREATABLE,
@@ -63,7 +64,7 @@ class RestPublicProposalController extends RestController {
 
 		register_rest_route(
 			$this->namespace,
-			'/' . $this->rest_base . '/(?P<hash>[a-f0-9]{32})/decline',
+			'/' . $this->rest_base . '/(?P<hash>[A-Za-z0-9]{32})/decline',
 			array(
 				array(
 					'methods'             => WP_REST_Server::CREATABLE,
@@ -75,7 +76,7 @@ class RestPublicProposalController extends RestController {
 
 		register_rest_route(
 			$this->namespace,
-			'/' . $this->rest_base . '/(?P<hash>[a-f0-9]{32})/pdf',
+			'/' . $this->rest_base . '/(?P<hash>[A-Za-z0-9]{32})/pdf',
 			array(
 				array(
 					'methods'             => WP_REST_Server::READABLE,
@@ -104,12 +105,15 @@ class RestPublicProposalController extends RestController {
 			return $proposal;
 		}
 
-		if ( ProposalStatus::SENT === (string) $proposal->status ) {
+		// Opened by the client: a teammate checking the link does not count.
+		$by_client = ! ClientSeen::is_team_viewer();
+
+		if ( $by_client && ProposalStatus::SENT === (string) $proposal->status ) {
 			$proposal->status = ProposalStatus::OPEN;
 			$proposal->save();
 		}
 
-		if ( empty( $proposal->viewed_at ) ) {
+		if ( $by_client && empty( $proposal->viewed_at ) ) {
 			$proposal->viewed_at = current_time( 'mysql' );
 			$proposal->save();
 		}
@@ -146,6 +150,12 @@ class RestPublicProposalController extends RestController {
 
 		$signed_name = isset( $params['signed_name'] ) ? sanitize_text_field( (string) $params['signed_name'] ) : '';
 		$signature   = isset( $params['signature'] ) ? (string) $params['signature'] : '';
+		$agreed_terms = ! empty( $params['agreed_terms'] );
+
+		$terms = trim( wp_strip_all_tags( (string) $proposal->terms ) );
+		if ( '' !== $terms && ! $agreed_terms ) {
+			return new WP_Error( 'invalid_data', __( 'You must agree to the Terms & Conditions to accept.', 'doublescale' ), array( 'status' => 400 ) );
+		}
 
 		if ( SalesSettings::get( 'require_signature_on_accept', true ) ) {
 			if ( '' === trim( $signed_name ) ) {

@@ -22,6 +22,7 @@ use WP_Error;
 use WP_REST_Request;
 use WP_REST_Response;
 use WP_REST_Server;
+use DoubleScale\Modules\Portal\Services\ClientSeen;
 
 /**
  * RestPublicInvoiceController class.
@@ -39,7 +40,7 @@ class RestPublicInvoiceController extends RestController {
 	public function register_routes() {
 		register_rest_route(
 			$this->namespace,
-			'/' . $this->rest_base . '/(?P<hash>[a-f0-9]{32})',
+			'/' . $this->rest_base . '/(?P<hash>[A-Za-z0-9]{32})',
 			array(
 				array(
 					'methods'             => WP_REST_Server::READABLE,
@@ -51,7 +52,7 @@ class RestPublicInvoiceController extends RestController {
 
 		register_rest_route(
 			$this->namespace,
-			'/' . $this->rest_base . '/(?P<hash>[a-f0-9]{32})/pdf',
+			'/' . $this->rest_base . '/(?P<hash>[A-Za-z0-9]{32})/pdf',
 			array(
 				array(
 					'methods'             => WP_REST_Server::READABLE,
@@ -63,7 +64,7 @@ class RestPublicInvoiceController extends RestController {
 
 		register_rest_route(
 			$this->namespace,
-			'/' . $this->rest_base . '/(?P<hash>[a-f0-9]{32})/pay/(?P<gateway>[a-z0-9_\-]+)/init',
+			'/' . $this->rest_base . '/(?P<hash>[A-Za-z0-9]{32})/pay/(?P<gateway>[a-z0-9_\-]+)/init',
 			array(
 				array(
 					'methods'             => WP_REST_Server::CREATABLE,
@@ -75,7 +76,7 @@ class RestPublicInvoiceController extends RestController {
 
 		register_rest_route(
 			$this->namespace,
-			'/' . $this->rest_base . '/(?P<hash>[a-f0-9]{32})/pay/(?P<gateway>[a-z0-9_\-]+)/confirm',
+			'/' . $this->rest_base . '/(?P<hash>[A-Za-z0-9]{32})/pay/(?P<gateway>[a-z0-9_\-]+)/confirm',
 			array(
 				array(
 					'methods'             => WP_REST_Server::CREATABLE,
@@ -87,7 +88,7 @@ class RestPublicInvoiceController extends RestController {
 
 		register_rest_route(
 			$this->namespace,
-			'/' . $this->rest_base . '/(?P<hash>[a-f0-9]{32})/stripe/init',
+			'/' . $this->rest_base . '/(?P<hash>[A-Za-z0-9]{32})/stripe/init',
 			array(
 				array(
 					'methods'             => WP_REST_Server::CREATABLE,
@@ -99,7 +100,7 @@ class RestPublicInvoiceController extends RestController {
 
 		register_rest_route(
 			$this->namespace,
-			'/' . $this->rest_base . '/(?P<hash>[a-f0-9]{32})/stripe/confirm',
+			'/' . $this->rest_base . '/(?P<hash>[A-Za-z0-9]{32})/stripe/confirm',
 			array(
 				array(
 					'methods'             => WP_REST_Server::CREATABLE,
@@ -132,7 +133,8 @@ class RestPublicInvoiceController extends RestController {
 			return new WP_Error( 'not_found', __( 'Invoice not found.', 'doublescale' ), array( 'status' => 404 ) );
 		}
 
-		if ( empty( $invoice->viewed_at ) ) {
+		// Opened by the client: a teammate checking the link does not count.
+		if ( empty( $invoice->viewed_at ) && ! ClientSeen::is_team_viewer() ) {
 			$invoice->viewed_at = current_time( 'mysql' );
 			$invoice->save();
 			$this->log_viewed_activity( $invoice );
@@ -185,6 +187,11 @@ class RestPublicInvoiceController extends RestController {
 		$invoice = $this->resolve_by_hash( $request );
 		if ( is_wp_error( $invoice ) ) {
 			return $invoice;
+		}
+
+		$terms_error = $this->require_terms_agreement( $invoice, $request );
+		if ( is_wp_error( $terms_error ) ) {
+			return $terms_error;
 		}
 
 		$gateway = sanitize_key( (string) $request->get_param( 'gateway' ) );
@@ -280,7 +287,13 @@ class RestPublicInvoiceController extends RestController {
 			$payload['payments'][] = InvoiceShaper::shape_public_payment( $payment );
 		}
 
-		return $payload;
+		/**
+		 * Filter the customer-facing invoice payload (public page and portal).
+		 *
+		 * @param array<string, mixed> $payload Public payload.
+		 * @param InvoiceModel         $invoice Invoice.
+		 */
+		return apply_filters( 'doublescale_public_invoice_payload', $payload, $invoice );
 	}
 
 	/**
@@ -294,6 +307,33 @@ class RestPublicInvoiceController extends RestController {
 			return new WP_Error( 'not_found', __( 'Invoice not found.', 'doublescale' ), array( 'status' => 404 ) );
 		}
 		return $invoice;
+	}
+
+	/**
+	 * @param InvoiceModel    $invoice Invoice.
+	 * @param WP_REST_Request $request Request.
+	 * @return true|WP_Error
+	 */
+	private function require_terms_agreement( InvoiceModel $invoice, WP_REST_Request $request ) {
+		$terms = trim( wp_strip_all_tags( (string) $invoice->terms ) );
+		if ( '' === $terms ) {
+			return true;
+		}
+
+		$params = $request->get_json_params();
+		if ( ! is_array( $params ) ) {
+			$params = $request->get_params();
+		}
+
+		if ( empty( $params['agreed_terms'] ) ) {
+			return new WP_Error(
+				'invalid_data',
+				__( 'You must agree to the Terms & Conditions before paying.', 'doublescale' ),
+				array( 'status' => 400 )
+			);
+		}
+
+		return true;
 	}
 
 	/**

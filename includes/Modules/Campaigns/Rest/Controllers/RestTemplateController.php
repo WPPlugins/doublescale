@@ -11,9 +11,12 @@
 
 namespace DoubleScale\Modules\Campaigns\Rest\Controllers;
 
+use DoubleScale\Modules\Emails\EmailAttachmentResolver;
+
 defined( 'ABSPATH' ) || exit;
 
 use DoubleScale\Modules\Campaigns\Models\CampaignModel;
+use DoubleScale\Modules\Automations\Models\AutomationContactModel;
 use DoubleScale\Modules\Contacts\Models\ContactModel;
 use DoubleScale\Modules\Tracking\Models\CommunicationTrackingMetaModel;
 use DoubleScale\Core\UserRoles\Permissions;
@@ -140,6 +143,27 @@ class RestTemplateController extends RestController {
 							'description' => __( 'Whether this is a preview render (strips tracking elements). If not provided, auto-detected based on context: true when no contact_id/tracking_id, false otherwise.', 'doublescale' ),
 							'type'        => 'boolean',
 							'default'     => null,
+						),
+					),
+				),
+			)
+		);
+
+		// Render unsaved builder JSON (a built-in template in the gallery) to email
+		// HTML, so the preview shows the real email instead of a scaled image.
+		register_rest_route(
+			$this->namespace,
+			'/' . $this->rest_base . '/preview',
+			array(
+				array(
+					'methods'             => WP_REST_Server::CREATABLE,
+					'callback'            => array( $this, 'preview_builder_data' ),
+					'permission_callback' => array( $this, 'get_items_permissions_check' ),
+					'args'                => array(
+						'body' => array(
+							'description' => __( 'Builder content: sections, globalSettings, buttonSettings.', 'doublescale' ),
+							'type'        => 'object',
+							'required'    => true,
 						),
 					),
 				),
@@ -663,6 +687,26 @@ class RestTemplateController extends RestController {
 				return new WP_Error( 'error', __( 'Template not found', 'doublescale' ), array( 'status' => 404 ) );
 			}
 
+			// Never delete what a campaign, an automation step or a sent
+			// message still depends on — it would be left with nothing.
+			$used_by = \DoubleScale\Modules\Campaigns\Services\TemplateUsage::find( $template->id );
+			if ( null !== $used_by ) {
+				$messages = array(
+					\DoubleScale\Modules\Campaigns\Services\TemplateUsage::CAMPAIGN   => __( 'This template is used by a campaign, so it cannot be deleted.', 'doublescale' ),
+					\DoubleScale\Modules\Campaigns\Services\TemplateUsage::AUTOMATION => __( 'This template is used by an automation, so it cannot be deleted.', 'doublescale' ),
+					\DoubleScale\Modules\Campaigns\Services\TemplateUsage::MESSAGES   => __( 'Messages were already sent with this template, so it cannot be deleted.', 'doublescale' ),
+				);
+
+				return new WP_Error(
+					'template_in_use',
+					$messages[ $used_by ],
+					array(
+						'status'  => 409,
+						'used_by' => $used_by,
+					)
+				);
+			}
+
 			$template->delete();
 
 			return new WP_REST_Response( null, 204 );
@@ -700,14 +744,36 @@ class RestTemplateController extends RestController {
 			$settings['preview_text'] = $preview_text;
 		}
 
+		if ( isset( $settings['attachments'] ) ) {
+			$settings['attachments'] = EmailAttachmentResolver::sanitize_attachments( $settings['attachments'] );
+		}
+
 		$template_data = array(
 			'id'        => $request->get_param( 'id' ),
 			'type'      => $type,
 			'body'      => $request->get_param( 'body' ),
 			'settings'  => $settings,
-			'thumbnail' => $request->get_param( 'thumbnail' ),
-			'hidden'    => $request->get_param( 'hidden' ) ?? false,
 		);
+
+		// Like `hidden` below: a partial update (a rename sends only the name,
+		// the builder's re-save only the body) must not wipe the thumbnail.
+		// Sending it — even empty — still sets it; a create still gets one.
+		if ( $request->has_param( 'thumbnail' ) || ! $request->get_param( 'id' ) ) {
+			$template_data['thumbnail'] = $request->get_param( 'thumbnail' );
+		}
+
+		// `hidden` decides whether a template appears in the user-facing
+		// picker, so only a caller that actually sent it may change it. A
+		// partial update (auto-save posting just the body) must leave the
+		// stored value alone — defaulting to false here would drag every
+		// campaign scratch template into the picker, and defaulting to true
+		// would hide a design the moment after the user saved it.
+		// A create still needs a concrete value: new templates start visible.
+		if ( $request->has_param( 'hidden' ) ) {
+			$template_data['hidden'] = (bool) $request->get_param( 'hidden' );
+		} elseif ( ! $request->get_param( 'id' ) ) {
+			$template_data['hidden'] = false;
+		}
 
 		// Only set name if provided, otherwise leave it out (for updates that don't change name)
 		if ( $name !== null ) {
@@ -742,7 +808,7 @@ class RestTemplateController extends RestController {
 	 * @return bool $permission The permission
 	 */
 	public function get_items_permissions_check( $request ) {
-		return Permissions::has_crm_manager_access();
+		return Permissions::can_use_campaigns();
 	}
 
 	/**
@@ -755,7 +821,7 @@ class RestTemplateController extends RestController {
 	 * @return bool $permission The permission
 	 */
 	public function get_item_permissions_check( $request ) {
-		return Permissions::has_crm_manager_access();
+		return Permissions::can_use_campaigns();
 	}
 
 	/**
@@ -768,7 +834,7 @@ class RestTemplateController extends RestController {
 	 * @return bool $permission The permission
 	 */
 	public function create_item_permissions_check( $request ) {
-		return Permissions::has_crm_manager_access();
+		return Permissions::can_use_campaigns();
 	}
 
 	/**
@@ -781,7 +847,7 @@ class RestTemplateController extends RestController {
 	 * @return bool $permission The permission
 	 */
 	public function update_item_permissions_check( $request ) {
-		return Permissions::has_crm_manager_access();
+		return $this->may_change_templates( array( $request->get_param( 'id' ) ) );
 	}
 
 	/**
@@ -794,7 +860,7 @@ class RestTemplateController extends RestController {
 	 * @return bool $permission The permission
 	 */
 	public function delete_items_permissions_check( $request ) {
-		return Permissions::has_crm_manager_access();
+		return $this->may_change_templates( (array) $request->get_param( 'ids' ) );
 	}
 
 	/**
@@ -807,7 +873,35 @@ class RestTemplateController extends RestController {
 	 * @return bool $permission The permission
 	 */
 	public function delete_item_permissions_check( $request ) {
-		return Permissions::has_crm_manager_access();
+		return $this->may_change_templates( array( $request->get_param( 'id' ) ) );
+	}
+
+	/**
+	 * Campaign managers change any template; a Campaign Agent uses every
+	 * template but changes only the ones they made.
+	 *
+	 * @param array $ids Template ids.
+	 * @return bool|WP_Error
+	 */
+	private function may_change_templates( array $ids ) {
+		if ( Permissions::can_manage_campaigns() ) {
+			return true;
+		}
+		if ( ! Permissions::can_use_campaigns() ) {
+			return false;
+		}
+
+		$ids = array_values( array_filter( array_map( 'intval', $ids ) ) );
+		if ( empty( $ids ) ) {
+			return true;
+		}
+
+		$theirs = TemplateModel::query()->whereIn( 'id', $ids )->where( 'created_by', get_current_user_id() )->count();
+		if ( $theirs !== count( array_unique( $ids ) ) ) {
+			return new WP_Error( 'rest_forbidden', __( 'You can change only the templates you created.', 'doublescale' ), array( 'status' => 403 ) );
+		}
+
+		return true;
 	}
 
 	/**
@@ -884,6 +978,42 @@ class RestTemplateController extends RestController {
 				'html' => $html,
 			)
 		);
+	}
+
+	/**
+	 * Render builder content sent in the request (nothing is saved).
+	 *
+	 * Contact merge tags use the signed-in user's own contact when there is one,
+	 * so a preview reads "Hi Sarah" instead of a raw tag; tracking is stripped.
+	 *
+	 * @param WP_REST_Request $request Request with `body` (builder value).
+	 * @return WP_REST_Response|WP_Error
+	 */
+	public function preview_builder_data( $request ) {
+		$body = $request->get_param( 'body' );
+		if ( ! is_array( $body ) || empty( $body['sections'] ) || ! is_array( $body['sections'] ) ) {
+			return new WP_Error( 'invalid_body', __( 'There is nothing to preview.', 'doublescale' ), array( 'status' => 400 ) );
+		}
+
+		$contact = null;
+		$user    = wp_get_current_user();
+		if ( $user && $user->exists() && ! empty( $user->user_email ) ) {
+			$contact = ContactModel::where( 'email', $user->user_email )->first();
+		}
+
+		try {
+			$renderer = new EmailRenderer();
+			$html     = $renderer->render_from_builder_data( $body, $contact );
+		} catch ( \Throwable $e ) {
+			return new WP_Error( 'preview_failed', __( 'Failed to render the preview.', 'doublescale' ), array( 'status' => 500 ) );
+		}
+
+		if ( ! $contact ) {
+			$first = $user && $user->exists() ? ( $user->first_name ? $user->first_name : $user->display_name ) : '';
+			$html  = str_replace( '{{contact:first_name}}', esc_html( '' !== $first ? $first : __( 'there', 'doublescale' ) ), $html );
+		}
+
+		return rest_ensure_response( array( 'html' => $this->strip_tracking_elements( $html ) ) );
 	}
 
 	/**

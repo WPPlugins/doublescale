@@ -75,11 +75,18 @@ class ImapClient {
 	private $novalidate_cert = true;
 
 	/**
-	 * IMAP connection (Connection object from php-imap2, or native resource)
+	 * IMAP connection (php-imap2 Connection, native ext-imap resource, or IMAP\Connection)
 	 *
-	 * @var \Javanile\Imap2\Connection|resource|false
+	 * @var \Javanile\Imap2\Connection|\IMAP\Connection|resource|false
 	 */
 	private $connection = false;
+
+	/**
+	 * Folder currently selected on the connection (INBOX after connect()).
+	 *
+	 * @var string
+	 */
+	private $current_folder = 'INBOX';
 
 	/**
 	 * Constructor
@@ -133,9 +140,26 @@ class ImapClient {
 			}
 		);
 
-		$this->connection = imap2_open( $mailbox, $this->username, $this->password, $flags );
+		// The bundled client resolves its connect/read timeout from PHP's
+		// default_socket_timeout (usually 60s). A firewalled or dead host then
+		// pins a PHP worker for a full minute on every scheduled poll. Cap it
+		// for the duration of the open; 15s is generous for a healthy server.
+		$timeout          = (int) apply_filters( 'doublescale_imap_connect_timeout', 15 );
+		$previous_timeout = ini_get( 'default_socket_timeout' );
+		if ( $timeout > 0 ) {
+			// phpcs:ignore WordPress.PHP.IniSet.Risky -- scoped to the IMAP open below and restored.
+			ini_set( 'default_socket_timeout', (string) $timeout );
+		}
 
-		restore_error_handler();
+		try {
+			$this->connection = $this->open_mailbox( $mailbox, $flags );
+		} finally {
+			if ( $timeout > 0 && false !== $previous_timeout ) {
+				// phpcs:ignore WordPress.PHP.IniSet.Risky
+				ini_set( 'default_socket_timeout', (string) $previous_timeout );
+			}
+			restore_error_handler();
+		}
 
 		if ( ! $this->connection ) {
 			// Try imap2_errors() first, then fall back to captured PHP warnings.
@@ -169,6 +193,44 @@ class ImapClient {
 				)
 			);
 		}
+	}
+
+	/**
+	 * Open an IMAP mailbox.
+	 *
+	 * php-imap2's imap2_open() delegates to ext-imap when it is installed.
+	 * On PHP 8.1+ that returns an IMAP\Connection object, which imap2_check()
+	 * and imap2_search() still treat as invalid (they test is_resource()).
+	 * imap2_check() then fatals: invalidImapConnection() requires 3 arguments
+	 * but Mailbox::check() only passes 2. Use the pure-PHP client instead.
+	 *
+	 * @param string $mailbox Mailbox string.
+	 * @param int    $flags   imap2_open flags.
+	 * @return \Javanile\Imap2\Connection|\IMAP\Connection|resource|false
+	 */
+	private function open_mailbox( $mailbox, $flags ) {
+		if ( class_exists( '\Javanile\Imap2\Connection' ) ) {
+			return \Javanile\Imap2\Connection::open( $mailbox, $this->username, $this->password, $flags );
+		}
+
+		return imap2_open( $mailbox, $this->username, $this->password, $flags );
+	}
+
+	/**
+	 * Whether the handle is native ext-imap (resource or PHP 8 IMAP\Connection).
+	 *
+	 * @return bool
+	 */
+	private function is_native_imap_connection() {
+		if ( ! $this->connection ) {
+			return false;
+		}
+
+		if ( is_resource( $this->connection ) ) {
+			return 'imap' === get_resource_type( $this->connection );
+		}
+
+		return is_object( $this->connection ) && 'IMAP\Connection' === get_class( $this->connection );
 	}
 
 	/**
@@ -228,6 +290,10 @@ class ImapClient {
 		set_error_handler( '__return_true' );
 		$result = imap2_reopen( $this->connection, $mailbox );
 		restore_error_handler();
+
+		if ( $result ) {
+			$this->current_folder = (string) $folder;
+		}
 
 		return (bool) $result;
 	}
@@ -298,40 +364,36 @@ class ImapClient {
 	 *                                (e.g. a mailbox `created_at`). Null = no date floor.
 	 * @return array Array of normalized email data arrays.
 	 */
-	public function fetch_unseen( $limit = 20, $since_date = null ) {
+	public function fetch_unseen( $limit = 20, $since_date = null, $with_body = true ) {
 		if ( ! $this->connection ) {
 			return array();
 		}
 
-		$emails = array();
-
-		// Search for unseen messages by message number (not UID).
-		// php-imap2 has bugs with FT_UID/SE_UID in several functions
-		// (fetchbody, msgno, fetch_overview), so we work with message
-		// numbers throughout and only resolve UIDs via imap2_uid().
-		// Optionally add a SINCE floor so old unread backlog is excluded
-		// server-side (IMAP SINCE is date-only: d-M-Y).
-		$criteria = 'UNSEEN';
+		$msgnos = array();
 		if ( null !== $since_date && '' !== (string) $since_date ) {
 			$timestamp = strtotime( (string) $since_date );
 			if ( false !== $timestamp ) {
-				$criteria .= ' SINCE "' . gmdate( 'd-M-Y', $timestamp ) . '"';
+				$msgnos = $this->search_since( 'UNSEEN', $timestamp );
 			}
 		}
 
-		$msgnos = imap2_search( $this->connection, $criteria );
+		// Some IMAP servers (including Rackspace) return no hits for SINCE even
+		// when unread mail exists. Fall back to a plain UNSEEN search; the caller
+		// still applies the connect-time anchor in PHP.
+		if ( empty( $msgnos ) ) {
+			$msgnos = $this->search_msgnos( 'UNSEEN' );
+		}
 
-		if ( ! $msgnos || ! is_array( $msgnos ) ) {
+		if ( empty( $msgnos ) ) {
 			return array();
 		}
 
-		// Process newest emails first (highest msgno) and cap at $limit
-		// to avoid timeouts on large mailboxes.
 		rsort( $msgnos );
 		$msgnos = array_slice( $msgnos, 0, $limit );
 
+		$emails = array();
 		foreach ( $msgnos as $msgno ) {
-			$email = $this->parse_email( $msgno );
+			$email = $this->parse_email( $msgno, $with_body );
 			if ( $email ) {
 				$emails[] = $email;
 			}
@@ -353,16 +415,23 @@ class ImapClient {
 	 * @param int    $limit      Maximum number of emails to fetch. Default 20.
 	 * @return array Array of normalized email data arrays.
 	 */
-	public function fetch_recent( $since_date, $limit = 20 ) {
+	public function fetch_recent( $since_date, $limit = 20, $with_body = true ) {
 		if ( ! $this->connection ) {
 			return array();
 		}
 
-		// IMAP SINCE uses date-only format: d-M-Y (e.g., "16-Feb-2026").
-		$imap_date = gmdate( 'd-M-Y', strtotime( $since_date ) );
-		$msgnos    = imap2_search( $this->connection, 'SINCE "' . $imap_date . '"' );
+		$msgnos    = array();
+		$timestamp = strtotime( (string) $since_date );
+		if ( false !== $timestamp ) {
+			$msgnos = $this->search_since( '', $timestamp );
+		}
 
-		if ( ! $msgnos || ! is_array( $msgnos ) ) {
+		// If SINCE is unsupported, take the newest sequence numbers instead.
+		if ( empty( $msgnos ) ) {
+			$msgnos = $this->newest_msgnos( $limit );
+		}
+
+		if ( empty( $msgnos ) ) {
 			return array();
 		}
 
@@ -371,13 +440,171 @@ class ImapClient {
 
 		$emails = array();
 		foreach ( $msgnos as $msgno ) {
-			$email = $this->parse_email( $msgno );
+			$email = $this->parse_email( $msgno, $with_body );
 			if ( $email ) {
 				$emails[] = $email;
 			}
 		}
 
 		return $emails;
+	}
+
+	/**
+	 * IMAP SEARCH that tries quoted and unquoted SINCE dates.
+	 *
+	 * @param string $prefix    Optional prefix such as UNSEEN (empty = date only).
+	 * @param int    $timestamp Unix timestamp for the date floor.
+	 * @return int[] Message numbers.
+	 */
+	private function search_since( $prefix, $timestamp ) {
+		$imap_date = gmdate( 'd-M-Y', (int) $timestamp );
+		$base      = trim( $prefix . ' SINCE' );
+		$msgnos    = $this->search_msgnos( $base . ' "' . $imap_date . '"' );
+		if ( empty( $msgnos ) ) {
+			$msgnos = $this->search_msgnos( $base . ' ' . $imap_date );
+		}
+		return $msgnos;
+	}
+
+	/**
+	 * Run IMAP SEARCH and return message numbers (never false).
+	 *
+	 * @param string $criteria IMAP search criteria.
+	 * @return int[]
+	 */
+	private function search_msgnos( $criteria ) {
+		if ( ! $this->connection || '' === trim( (string) $criteria ) ) {
+			return array();
+		}
+
+		if ( $this->is_native_imap_connection() && function_exists( 'imap_search' ) ) {
+			$msgnos = imap_search( $this->connection, $criteria );
+		} else {
+			$msgnos = imap2_search( $this->connection, $criteria );
+		}
+
+		if ( ! $msgnos || ! is_array( $msgnos ) ) {
+			return array();
+		}
+
+		return array_map( 'intval', $msgnos );
+	}
+
+	/**
+	 * Newest message numbers in the open mailbox (sequence numbers, not UIDs).
+	 *
+	 * @param int $limit Max messages.
+	 * @return int[]
+	 */
+	private function newest_msgnos( $limit ) {
+		$n = $this->mailbox_message_count();
+		if ( $n <= 0 ) {
+			return array();
+		}
+
+		$limit = max( 1, (int) $limit );
+		$start = max( 1, $n - $limit + 1 );
+		$out   = array();
+		for ( $i = $n; $i >= $start; $i-- ) {
+			$out[] = $i;
+		}
+		return $out;
+	}
+
+	/**
+	 * Total messages in the currently selected mailbox.
+	 *
+	 * @return int
+	 */
+	public function mailbox_message_count() {
+		if ( ! $this->connection ) {
+			return 0;
+		}
+
+		if ( $this->is_native_imap_connection() && function_exists( 'imap_num_msg' ) ) {
+			$n = imap_num_msg( $this->connection );
+			return false !== $n && null !== $n ? (int) $n : 0;
+		}
+
+		if ( function_exists( 'imap2_num_msg' ) ) {
+			$n = imap2_num_msg( $this->connection );
+			if ( false !== $n && null !== $n ) {
+				return (int) $n;
+			}
+		}
+
+		// Do not call imap2_check(): php-imap2 0.1.10 Mailbox::check() fatals on
+		// an invalid handle (invalidImapConnection() called with 2 args, needs 3).
+
+		return 0;
+	}
+
+	/**
+	 * Lightweight INBOX stats for poll diagnostics.
+	 *
+	 * @return array{nmsgs:int,unseen:int}
+	 */
+	public function get_mailbox_status() {
+		$unseen = $this->search_msgnos( 'UNSEEN' );
+		return array(
+			'nmsgs'  => $this->mailbox_message_count(),
+			'unseen' => count( $unseen ),
+		);
+	}
+
+	/**
+	 * Cheap change detector for the selected folder.
+	 *
+	 * One IMAP STATUS round-trip (no SEARCH, no FETCH). UIDVALIDITY changes
+	 * when the folder is rebuilt, UIDNEXT increments on every arrival, and
+	 * MESSAGES catches deletions — so an identical fingerprint between two
+	 * polls means nothing arrived and the poller can stop right there
+	 * instead of re-downloading the newest N messages every minute.
+	 *
+	 * @return string|null Opaque fingerprint, or null when the server or the
+	 *                     library cannot answer STATUS (caller must then poll
+	 *                     the slow way).
+	 */
+	public function get_mailbox_fingerprint() {
+		if ( ! $this->connection ) {
+			return null;
+		}
+
+		$mailbox = $this->build_server_string() . $this->current_folder;
+		// ext-imap values; php-imap2 defines the same. Fallback keeps this file
+		// loadable when neither is present (the call below then returns false).
+		$flags = ( defined( 'SA_MESSAGES' ) ? SA_MESSAGES : 1 )
+			| ( defined( 'SA_UIDNEXT' ) ? SA_UIDNEXT : 8 )
+			| ( defined( 'SA_UIDVALIDITY' ) ? SA_UIDVALIDITY : 16 );
+
+		// Both implementations warn on servers that reject STATUS; that is a
+		// "fingerprint unavailable" answer, not an error worth surfacing.
+		// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_set_error_handler
+		set_error_handler( '__return_true' );
+		try {
+			if ( $this->is_native_imap_connection() && function_exists( 'imap_status' ) ) {
+				$status = imap_status( $this->connection, $mailbox, $flags );
+			} elseif ( function_exists( 'imap2_status' ) ) {
+				$status = imap2_status( $this->connection, $mailbox, $flags );
+			} else {
+				$status = false;
+			}
+		} catch ( \Throwable $e ) {
+			$status = false;
+		} finally {
+			restore_error_handler();
+		}
+
+		if ( ! is_object( $status ) || ! isset( $status->uidnext ) || (int) $status->uidnext <= 0 ) {
+			return null;
+		}
+
+		return sprintf(
+			'%s:%d:%d',
+			isset( $status->uidvalidity ) ? (string) $status->uidvalidity : '0',
+			(int) $status->uidnext,
+			isset( $status->messages ) ? (int) $status->messages : -1
+		);
 	}
 
 	/**
@@ -390,7 +617,7 @@ class ImapClient {
 	 * @param int $msgno IMAP message number.
 	 * @return array|null Normalized email data or null on failure.
 	 */
-	private function parse_email( $msgno ) {
+	private function parse_email( $msgno, $with_body = true ) {
 		$header_info = imap2_headerinfo( $this->connection, $msgno );
 		if ( ! $header_info ) {
 			return null;
@@ -436,10 +663,9 @@ class ImapClient {
 		// Parse Subject.
 		$subject = isset( $header_info->subject ) ? $this->decode_mime_header( $header_info->subject ) : '';
 
-		// Parse Message-ID and In-Reply-To from raw headers.
-		// Use message number — php-imap2 fetchheader works reliably with FT_UID,
-		// but use msgno for consistency with body fetching.
-		$raw_header  = imap2_fetchheader( $this->connection, $msgno );
+		// Parse Message-ID and In-Reply-To from raw headers, read without
+		// marking the message as read ({@see fetch_raw_header()}).
+		$raw_header  = $this->fetch_raw_header( $msgno );
 		$message_id  = '';
 		$in_reply_to = '';
 
@@ -465,19 +691,25 @@ class ImapClient {
 			$message_id  = '<imap-' . md5( $entropy . $from_email . $subject ) . '@' . wp_parse_url( home_url(), PHP_URL_HOST ) . '>';
 		}
 
-		// Parse body: prefer HTML, fall back to plain text.
-		// Use message number — php-imap2's fetchbody does not work with FT_UID.
-		$body = $this->get_email_body( $msgno );
-
 		// Parse date.
 		$date = isset( $header_info->date ) ? $header_info->date : '';
 
-		// Collect file attachments (consumers that don't need them simply ignore
-		// the key). Done as a separate structure walk so the body extraction above
-		// stays single-purpose.
-		$attachments = $this->get_email_attachments( $msgno );
+		// Body and attachments are the expensive part (full MIME download and
+		// decode). Callers that first check whether the message is already
+		// ingested pass $with_body = false and call load_body() only for the
+		// few that are new.
+		$body        = '';
+		$attachments = array();
+		if ( $with_body ) {
+			// Use message number — php-imap2's fetchbody does not work with FT_UID.
+			$body = $this->get_email_body( $msgno );
+			// Separate structure walk so the body extraction stays single-purpose.
+			$attachments = $this->get_email_attachments( $msgno );
+		}
 
 		return array(
+			'msgno'          => (int) $msgno,
+			'body_loaded'    => (bool) $with_body,
 			'uid'            => $uid,
 			'from_email'     => $from_email,
 			'from_name'      => $from_name,
@@ -494,13 +726,35 @@ class ImapClient {
 	}
 
 	/**
+	 * Fill in body and attachments for an email returned with $with_body = false.
+	 *
+	 * Idempotent: an email that already carries its body is returned as-is.
+	 *
+	 * @param array $email Normalized email from fetch_unseen()/fetch_recent().
+	 * @return array Same email with 'body' and 'attachments' populated.
+	 */
+	public function load_body( array $email ) {
+		if ( ! empty( $email['body_loaded'] ) || empty( $email['msgno'] ) || ! $this->connection ) {
+			return $email;
+		}
+
+		$msgno                = (int) $email['msgno'];
+		$email['body']        = $this->get_email_body( $msgno );
+		$email['attachments'] = $this->get_email_attachments( $msgno );
+		$email['body_loaded'] = true;
+
+		return $email;
+	}
+
+	/**
 	 * Get email body content
 	 *
 	 * Recursively walks the MIME structure to find text/html or text/plain parts.
 	 * Prefers HTML, falls back to plain text.
 	 *
 	 * Uses message number (not UID) because php-imap2's fetchbody does not
-	 * work correctly with FT_UID flag.
+	 * work correctly with FT_UID flag. Read with {@see self::fetch_part()},
+	 * which never marks the message as read.
 	 *
 	 * @param int $msgno IMAP message number.
 	 * @return string Email body content.
@@ -514,7 +768,7 @@ class ImapClient {
 
 		// Simple (non-multipart) message.
 		if ( empty( $structure->parts ) ) {
-			$body = imap2_fetchbody( $this->connection, $msgno, '1' );
+			$body = $this->fetch_part( $msgno, '1' );
 			return $this->decode_body( $body, $structure->encoding ?? 0 );
 		}
 
@@ -526,6 +780,75 @@ class ImapClient {
 
 		// Prefer HTML body, fall back to plain text.
 		return ! empty( $html_body ) ? $html_body : nl2br( esc_html( $plain_body ) );
+	}
+
+	/**
+	 * A message's raw header block, read without marking the message as read.
+	 *
+	 * The php-imap2 imap2_fetchheader() sends a plain `BODY[HEADER]`, which sets
+	 * the \Seen flag: every message the inbox sync looked at showed as read in
+	 * the customer's own Gmail. ext-imap's imap_fetchheader() peeks; php-imap2
+	 * goes through {@see fetch_part()}, which asks for `BODY.PEEK[HEADER]`.
+	 *
+	 * @param int $msgno IMAP message number.
+	 * @return string The raw headers, or '' when they can't be peeked.
+	 */
+	private function fetch_raw_header( $msgno ) {
+		if ( ! $this->connection ) {
+			return '';
+		}
+
+		if ( $this->is_native_imap_connection() && function_exists( 'imap_fetchheader' ) ) {
+			$header = imap_fetchheader( $this->connection, (int) $msgno );
+			return is_string( $header ) ? $header : '';
+		}
+
+		$header = $this->fetch_part( $msgno, 'HEADER' );
+		return is_string( $header ) ? $header : '';
+	}
+
+	/**
+	 * One part of a message, read without marking the message as read.
+	 *
+	 * Downloading a body with a plain IMAP `BODY[...]` sets the message's
+	 * \Seen flag on the server: a customer's own Gmail or Outlook inbox would
+	 * show mail as read before they opened it. ext-imap honours FT_PEEK;
+	 * php-imap2 ignores it (its fetchBody() always sends `BODY[...]`), so its
+	 * client is asked for `BODY.PEEK[...]` directly. The server's answer is
+	 * keyed `BODY[...]` as usual, so the part is read from `bodypart`.
+	 *
+	 * Never falls back to a fetch that marks the message read: a part that
+	 * can't be peeked comes back empty.
+	 *
+	 * @param int    $msgno   IMAP message number.
+	 * @param string $section MIME section, e.g. "1" or "1.2".
+	 * @return string|false The part's raw content, or false.
+	 */
+	private function fetch_part( $msgno, $section ) {
+		if ( ! $this->connection ) {
+			return false;
+		}
+
+		if ( $this->is_native_imap_connection() && function_exists( 'imap_fetchbody' ) ) {
+			return imap_fetchbody( $this->connection, (int) $msgno, (string) $section, FT_PEEK );
+		}
+
+		if ( is_object( $this->connection ) && method_exists( $this->connection, 'getClient' ) && method_exists( $this->connection, 'getMailboxName' ) ) {
+			$client = $this->connection->getClient();
+			if ( ! is_object( $client ) || ! method_exists( $client, 'fetch' ) ) {
+				return false;
+			}
+			$messages = $client->fetch( $this->connection->getMailboxName(), (int) $msgno, false, array( 'BODY.PEEK[' . $section . ']' ) );
+			if ( is_array( $messages ) && isset( $messages[ $msgno ] ) && is_object( $messages[ $msgno ] ) ) {
+				$parts = isset( $messages[ $msgno ]->bodypart ) && is_array( $messages[ $msgno ]->bodypart ) ? $messages[ $msgno ]->bodypart : array();
+				if ( isset( $parts[ $section ] ) ) {
+					return (string) $parts[ $section ];
+				}
+			}
+			return false;
+		}
+
+		return false;
 	}
 
 	/**
@@ -557,7 +880,7 @@ class ImapClient {
 				continue;
 			}
 
-			$body    = imap2_fetchbody( $this->connection, $msgno, $section );
+			$body    = $this->fetch_part( $msgno, $section );
 			$decoded = $this->decode_body( $body, $part->encoding ?? 0 );
 
 			if ( 'HTML' === $subtype && empty( $html_body ) ) {
@@ -644,7 +967,7 @@ class ImapClient {
 				continue;
 			}
 
-			$raw     = imap2_fetchbody( $this->connection, $msgno, $section );
+			$raw     = $this->fetch_part( $msgno, $section );
 			$content = $this->decode_body( $raw, $part->encoding ?? 0 );
 			if ( '' === $content ) {
 				continue;
@@ -758,19 +1081,14 @@ class ImapClient {
 			return 0;
 		}
 
-		// Use message numbers (not SE_UID) for consistency with fetch_unseen(),
-		// as php-imap2 has known bugs with UID-based flags.
-		$criteria = 'UNSEEN';
 		if ( null !== $since_date && '' !== (string) $since_date ) {
 			$timestamp = strtotime( (string) $since_date );
 			if ( false !== $timestamp ) {
-				$criteria .= ' SINCE "' . gmdate( 'd-M-Y', $timestamp ) . '"';
+				return count( $this->search_since( 'UNSEEN', $timestamp ) );
 			}
 		}
 
-		$msgnos = imap2_search( $this->connection, $criteria );
-
-		return $msgnos && is_array( $msgnos ) ? count( $msgnos ) : 0;
+		return count( $this->search_msgnos( 'UNSEEN' ) );
 	}
 
 	/**

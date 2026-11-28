@@ -46,7 +46,10 @@ final class Lifecycle {
 	private static function define_constants( string $plugin_file ): void {
 		$defaults = array(
 			'DOUBLESCALE_PLUGIN_FILE'   => $plugin_file,
-			'DOUBLESCALE_VERSION'       => '1.2.13',
+			'DOUBLESCALE_VERSION'       => '1.11.1',
+			// Bump when a build changes the schema without a new version, so the
+			// schema check reruns on sites that already ran an earlier build of it.
+			'DOUBLESCALE_SCHEMA_REV'    => '1.11.0.1',
 			'DOUBLESCALE_PLUGIN_DIR'    => plugin_dir_path( $plugin_file ),
 			'DOUBLESCALE_PLUGIN_URL'    => plugin_dir_url( $plugin_file ),
 			'DOUBLESCALE_PLUGIN_PATH'   => plugin_basename( $plugin_file ),
@@ -140,6 +143,35 @@ final class Lifecycle {
 			}
 		}
 
+		/*
+		 * WordPress.org packages omit root vendor/. SMTP (and other WP-style
+		 * class-*.php files) still need Composer’s classmap. Ship a generated
+		 * subset at includes/includes-classmap.php and always merge/register it.
+		 */
+		$doublescale_includes_classmap_file = $dir . 'includes/includes-classmap.php';
+		if ( is_readable( $doublescale_includes_classmap_file ) ) {
+			$doublescale_includes_classmap = require $doublescale_includes_classmap_file;
+			if ( is_array( $doublescale_includes_classmap ) && $doublescale_includes_classmap ) {
+				$doublescale_absolute_map = array();
+				foreach ( $doublescale_includes_classmap as $doublescale_fqcn => $doublescale_rel ) {
+					$doublescale_absolute_map[ $doublescale_fqcn ] = $dir . ltrim( (string) $doublescale_rel, '/' );
+				}
+				if ( $doublescale_composer_loader instanceof \Composer\Autoload\ClassLoader ) {
+					$doublescale_composer_loader->addClassMap( $doublescale_absolute_map );
+				} else {
+					spl_autoload_register(
+						static function ( $class ) use ( $doublescale_absolute_map ) {
+							if ( isset( $doublescale_absolute_map[ $class ] ) && is_readable( $doublescale_absolute_map[ $class ] ) ) {
+								require_once $doublescale_absolute_map[ $class ];
+							}
+						},
+						true,
+						true
+					);
+				}
+			}
+		}
+
 		if ( file_exists( $dir . 'includes/Autoload.php' ) ) {
 			require_once $dir . 'includes/Autoload.php';
 		}
@@ -149,8 +181,23 @@ final class Lifecycle {
 		// which fires before PluginKernel loads includes/Core/functions.php.
 		require_once $dir . 'includes/Core/functions.php';
 
+		// An older Pro still asks for Illuminate\… etc. by their unprefixed names.
+		require_once $dir . 'includes/Compat/LegacyVendorNames.php';
+		\DoubleScale\Compat\LegacyVendorNames::register();
+
 		require_once $dir . 'includes/Compat/LegacyProBookingPayment.php';
 		\DoubleScale\Compat\LegacyProBookingPayment::ensure_loaded();
+
+		// Keep Pro active when an update moves it to another plugin folder.
+		require_once $dir . 'includes/Compat/ProFolderKeeper.php';
+		\DoubleScale\Compat\ProFolderKeeper::register();
+
+		// Next to a Pro that predates its own WhatsApp engine: answer the engine
+		// classes it still calls with stand-ins, and tell the admin to update.
+		require_once $dir . 'includes/Compat/ProMessagingEngineCheck.php';
+		\DoubleScale\Compat\ProMessagingEngineCheck::register();
+		require_once $dir . 'includes/Compat/LegacyWhatsapp.php';
+		\DoubleScale\Compat\LegacyWhatsapp::register();
 	}
 
 	/**
@@ -166,8 +213,19 @@ final class Lifecycle {
 
 		register_deactivation_hook( $plugin_file, array( __CLASS__, 'on_deactivate' ) );
 
-		add_action( 'init', array( __CLASS__, 'load_textdomain' ) );
+		// Register the languages/ path before anything can call `__()`.
+		//
+		// Since WP 6.7 `load_plugin_textdomain()` only records a custom path;
+		// the .mo is loaded just-in-time on the first translate call. The boot
+		// below fires `doublescale_ready` at plugins_loaded priority 5 and many
+		// service managers call `__()` while registering, so hooking this on
+		// `init` resolved the domain to the plugin root (no .mo there) and
+		// cached NOOP_Translations for the whole request — every string stayed
+		// untranslated even with a valid languages/doublescale-<locale>.mo.
+		// Priority 4 guarantees the path is set before that first call.
+		add_action( 'plugins_loaded', array( __CLASS__, 'load_textdomain' ), 4 );
 		add_action( 'plugins_loaded', array( __CLASS__, 'on_plugins_loaded' ), 5 );
+		add_action( 'loco_file_written', array( \DoubleScale\I18n\LocoJsonSync::class, 'on_file_written' ) );
 
 		// Suppress WP 6.7+'s "translation loaded too early" notice for the
 		// `doublescale` domain. This codebase's modular boot fires
@@ -252,26 +310,53 @@ final class Lifecycle {
 		foreach ( self::SCHEDULED_GROUPS as $group ) {
 			as_unschedule_all_actions( '', array(), $group );
 		}
+		\DoubleScale\Core\NextRunCache::flush();
 	}
 
 	/**
 	 * Boot the modular kernel after WordPress finishes loading plugins.
 	 */
 	public static function on_plugins_loaded(): void {
-		if ( class_exists( \DoubleScale\Database\Install::class ) ) {
+		// One query for the options modules read while they boot, instead of
+		// one query each (see BootOptionPrimer).
+		\DoubleScale\Core\BootOptionPrimer::start();
+
+		// `ensure_db_ready()` runs `SHOW TABLES` probes plus a per-module
+		// migration-repair sweep. That work only matters right after an install
+		// or upgrade, so gate it on a version stamp: on steady-state requests
+		// this collapses to one autoloaded `get_option` compare. The stamp is
+		// written only once the schema check completes cleanly.
+		if (
+			class_exists( \DoubleScale\Database\Install::class )
+			&& get_option( 'doublescale_schema_ready_version' ) !== DOUBLESCALE_SCHEMA_REV
+		) {
 			\DoubleScale\Database\Install::ensure_db_ready();
+			update_option( 'doublescale_schema_ready_version', DOUBLESCALE_SCHEMA_REV );
 		}
 
 		\DoubleScale\Core\Bootstrap::init();
 
-		// On first boot after activation or upgrade, run task cleanup immediately
-		// so that any stale scheduled actions with no registered callback are
-		// removed before they can accumulate failures.
+		// After activation or an upgrade, clean up stale scheduled actions with
+		// no registered callback. Not here (plugins_loaded:5): DoubleScale Pro
+		// and every other plugin have not registered their hooks yet, so their
+		// jobs would look abandoned. Once the whole site is loaded.
 		if ( get_option( 'doublescale_needs_task_cleanup' ) ) {
-			delete_option( 'doublescale_needs_task_cleanup' );
-			if ( class_exists( \DoubleScale\Core\Tasks::class ) ) {
-				\DoubleScale\Core\Tasks::cleanup_old_tasks();
-			}
+			add_action(
+				'wp_loaded',
+				static function () {
+					delete_option( 'doublescale_needs_task_cleanup' );
+					if ( class_exists( \DoubleScale\Core\Tasks::class ) ) {
+						\DoubleScale\Core\Tasks::cleanup_old_tasks();
+					}
+				},
+				PHP_INT_MAX
+			);
+		}
+
+		// Delete the .ics files old confirmation pages left in uploads. Not tied
+		// to the Booking module being on: the files outlive it.
+		if ( class_exists( \DoubleScale\Modules\Booking\Services\ConfirmPageIcsCleanup::class ) ) {
+			\DoubleScale\Modules\Booking\Services\ConfirmPageIcsCleanup::register();
 		}
 
 		/**

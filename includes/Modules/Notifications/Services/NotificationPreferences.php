@@ -11,6 +11,8 @@ namespace DoubleScale\Modules\Notifications\Services;
 
 use DoubleScale\Modules\Notifications\Models\NotificationModel;
 
+defined( 'ABSPATH' ) || exit;
+
 /**
  * NotificationPreferences class
  *
@@ -139,6 +141,12 @@ class NotificationPreferences {
 					'browser' => true,
 					'push'    => true,
 				),
+				NotificationCategories::CONTACTS_PORTAL_FILES => array(
+					'bell'    => true,
+					'email'   => true, // A client is waiting on someone to look at their file.
+					'browser' => true,
+					'push'    => true,
+				),
 				// Pipeline.
 				NotificationCategories::PIPELINE_DEAL_WON_LOST => array(
 					'bell'    => true,
@@ -192,6 +200,18 @@ class NotificationPreferences {
 				NotificationCategories::TASKS_ASSIGNED     => array(
 					'bell'    => true,
 					'email'   => true,
+					'browser' => true,
+					'push'    => true,
+				),
+				NotificationCategories::TASKS_COMMENT      => array(
+					'bell'    => true,
+					'email'   => false, // Can be noisy on active tasks.
+					'browser' => true,
+					'push'    => true,
+				),
+				NotificationCategories::TASKS_COMMENT_MENTION => array(
+					'bell'    => true,
+					'email'   => true, // Direct mention — worth an email.
 					'browser' => true,
 					'push'    => true,
 				),
@@ -305,7 +325,7 @@ class NotificationPreferences {
 					'push'    => true,
 				),
 				// Sales — personal, actionable; push supported.
-				NotificationCategories::SALES_PROPOSAL_SENT     => array(
+				NotificationCategories::SALES_PROPOSAL_SENT => array(
 					'bell'    => true,
 					'email'   => true,
 					'browser' => true,
@@ -323,13 +343,13 @@ class NotificationPreferences {
 					'browser' => true,
 					'push'    => true,
 				),
-				NotificationCategories::SALES_INVOICE_PAID      => array(
+				NotificationCategories::SALES_INVOICE_PAID => array(
 					'bell'    => true,
 					'email'   => true,
 					'browser' => true,
 					'push'    => true,
 				),
-				NotificationCategories::SALES_CONTRACT_SENT   => array(
+				NotificationCategories::SALES_CONTRACT_SENT => array(
 					'bell'    => true,
 					'email'   => true,
 					'browser' => true,
@@ -378,13 +398,13 @@ class NotificationPreferences {
 					'push'    => true,
 				),
 				// Projects — personal, actionable; push supported.
-				NotificationCategories::PROJECTS_CREATED        => array(
+				NotificationCategories::PROJECTS_CREATED   => array(
 					'bell'    => true,
 					'email'   => false,
 					'browser' => true,
 					'push'    => true,
 				),
-				NotificationCategories::PROJECTS_ASSIGNED       => array(
+				NotificationCategories::PROJECTS_ASSIGNED  => array(
 					'bell'    => true,
 					'email'   => true,
 					'browser' => true,
@@ -396,13 +416,13 @@ class NotificationPreferences {
 					'browser' => true,
 					'push'    => true,
 				),
-				NotificationCategories::PROJECTS_COMMENT        => array(
+				NotificationCategories::PROJECTS_COMMENT   => array(
 					'bell'    => true,
 					'email'   => false,
 					'browser' => true,
 					'push'    => true,
 				),
-				NotificationCategories::PROJECTS_DUE_DATE       => array(
+				NotificationCategories::PROJECTS_DUE_DATE  => array(
 					'bell'    => true,
 					'email'   => true,
 					'browser' => true,
@@ -520,11 +540,16 @@ class NotificationPreferences {
 		// Compute diff from defaults - only store what's different.
 		$diff = self::compute_diff( $sanitized );
 
-		// If no differences, delete the meta key entirely.
+		// If no differences, delete the meta key entirely. WordPress answers
+		// false when the meta is already gone or already holds this value: a
+		// save that changes nothing is still a successful save.
 		if ( empty( $diff ) ) {
-			$result = delete_user_meta( $user_id, self::META_KEY );
+			delete_user_meta( $user_id, self::META_KEY );
+			$result = '' === get_user_meta( $user_id, self::META_KEY, true );
+		} elseif ( get_user_meta( $user_id, self::META_KEY, true ) === $diff ) {
+			$result = true;
 		} else {
-			$result = update_user_meta( $user_id, self::META_KEY, $diff );
+			$result = (bool) update_user_meta( $user_id, self::META_KEY, $diff );
 		}
 
 		// Invalidate cached unread count since preferences affect which notifications are counted.
@@ -557,6 +582,14 @@ class NotificationPreferences {
 		// First check global channel setting.
 		if ( empty( $prefs['channels'][ $channel ] ) ) {
 			return false;
+		}
+
+		// A subcategory with no defaults row would otherwise read as disabled on
+		// every channel, silently dropping the notification. Fall back to the
+		// global channel setting so a registered-but-undefaulted subcategory
+		// still delivers instead of vanishing.
+		if ( ! isset( $prefs['subcategories'][ $subcategory ] ) ) {
+			return NotificationCategories::is_valid_subcategory( $subcategory );
 		}
 
 		// Check subcategory-specific setting.
@@ -645,7 +678,7 @@ class NotificationPreferences {
 			}
 		}
 
-		return $enabled;
+		return array_merge( $enabled, self::system_subcategories_for( $user_id ) );
 	}
 
 	/**
@@ -678,7 +711,22 @@ class NotificationPreferences {
 			}
 		}
 
-		return $enabled;
+		return array_merge( $enabled, self::system_subcategories_for( $user_id ) );
+	}
+
+	/**
+	 * System notices (licence, security, …) for an administrator: they have no
+	 * switch of their own, so they follow the channel, as sending them does
+	 * ({@see is_enabled()}). Nobody else gets them.
+	 *
+	 * @param int $user_id WordPress user ID.
+	 * @return string[]
+	 */
+	private static function system_subcategories_for( $user_id ): array {
+		if ( ! user_can( (int) $user_id, 'manage_options' ) ) {
+			return array();
+		}
+		return array_keys( NotificationCategories::get_subcategories( NotificationCategories::SYSTEM ) );
 	}
 
 	/**
